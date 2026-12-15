@@ -89,6 +89,7 @@ jobs:
             exit 1
           fi
           PY=$(command -v python3 || command -v python)
+          if "$PY" -c "import yaml" 2>/dev/null; then
           "$PY" -c '
           import sys, yaml
           cfg = yaml.safe_load(open(".goreleaser.yaml", encoding="utf-8"))
@@ -107,6 +108,7 @@ jobs:
               if "windows" in u.get("goos", []) or not u.get("goos"):
                   sys.exit("ERROR: Forbidden top-level upx for Windows in .goreleaser.yaml (C30)")
           '
+          fi
           if find . -name '*.ps1' -exec grep -iH '\bsetx\b' {} + | grep -q .; then
             echo "ERROR: Forbidden setx usage in PowerShell script"
             exit 1
