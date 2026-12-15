@@ -22,3 +22,11 @@ func TestPreIsolateTokens(t *testing.T) {
 		}
 	}
 }
+
+func FuzzPreIsolate(f *testing.F) {
+	f.Add("hello https://example.com مرحبا")
+	f.Add("C:\\dev\\bayan-v2\\main.go")
+	f.Fuzz(func(t *testing.T, s string) {
+		_ = PreIsolate(s)
+	})
+}

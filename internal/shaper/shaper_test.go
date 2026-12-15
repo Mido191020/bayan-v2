@@ -52,3 +52,27 @@ func FuzzShaper(f *testing.F) {
 		_ = Shape([]rune(str), &s)
 	})
 }
+
+func TestLamAlefWithDiacritics(t *testing.T) {
+	var s Scratch
+	// Lam + Fatha + Alef -> Lam-Alef ligature + Fatha
+	in := []rune{0x0644, 0x064E, 0x0627}
+	glyphs := Shape(in, &s)
+	if len(glyphs) != 2 || glyphs[0].Rune != 0xFEFB || glyphs[1].Rune != 0x064E {
+		t.Fatalf("Lam+Fatha+Alef = %+v, want [U+FEFB, U+064E]", glyphs)
+	}
+}
+
+func TestUnshapePresentationForms(t *testing.T) {
+	var s Scratch
+	orig := []rune{0x0633, 0x0644, 0x0627, 0x0645}
+	glyphs := Shape(orig, &s)
+	shaped := make([]rune, len(glyphs))
+	for i, g := range glyphs {
+		shaped[i] = g.Rune
+	}
+	unshaped := UnshapePresentationForms(shaped, nil)
+	if string(unshaped) != string(orig) {
+		t.Fatalf("UnshapePresentationForms = %U, want %U", unshaped, orig)
+	}
+}

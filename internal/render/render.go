@@ -1,6 +1,7 @@
 package render
 
 import (
+	"strconv"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -10,6 +11,7 @@ import (
 	"github.com/Mido191020/bayan-v2/internal/isolate"
 	"github.com/Mido191020/bayan-v2/internal/security"
 	"github.com/Mido191020/bayan-v2/internal/shaper"
+	"unique"
 )
 
 const (
@@ -30,10 +32,12 @@ var bufPool = sync.Pool{
 type Renderer struct {
 	A11yMode   bool
 	Dir        bidi.ParagraphDir
+	isolator   isolate.Isolator
 	bidiScr    bidi.Scratch
 	shapeScr   shaper.Scratch
 	rowBuf     []rune
 	sanBuf     []rune
+	unshapeBuf []rune
 	visBuf     []rune
 	syncMu     sync.Mutex
 	syncActive bool
@@ -131,8 +135,8 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 						seg = seg[1:]
 					}
 					isoSeg := isolate.PreIsolate(seg)
-					segRunes := []rune(isoSeg)
-					glyphs := shaper.Shape(segRunes, &r.shapeScr)
+					r.unshapeBuf = shaper.UnshapePresentationForms([]rune(isoSeg), r.unshapeBuf)
+					glyphs := shaper.Shape(r.unshapeBuf, &r.shapeScr)
 					r.visBuf = r.visBuf[:0]
 					for _, gl := range glyphs {
 						r.visBuf = append(r.visBuf, gl.Rune)
@@ -157,6 +161,137 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 		}
 	}
 	return dst
+}
+
+// RenderANSI emits differential ANSI sequences for dirty rows in g, honoring DEC 2026 sync mode.
+func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
+	dst = dst[:0]
+	if r.IsSyncActive() {
+		return dst
+	}
+	var lastStyle unique.Handle[grid.Style]
+	var lastLink unique.Handle[grid.Hyperlink]
+	for y := 0; y < g.Rows; y++ {
+		if !g.IsDirty(y) {
+			continue
+		}
+		dst = append(dst, "\x1b["...)
+		dst = strconv.AppendInt(dst, int64(y+1), 10)
+		dst = append(dst, ";1H\x1b[0K"...)
+
+		r.rowBuf = g.RowRunes(y, r.rowBuf)
+		if len(r.rowBuf) == 0 {
+			continue
+		}
+		// Emit SGR/OSC8 from first cell if non-default, and render shaped/BiDi text
+		c0 := g.Cells[y*g.Cols]
+		if c0.Style != lastStyle {
+			dst = appendSGR(dst, c0.Style.Value())
+			lastStyle = c0.Style
+		}
+		if c0.Link != lastLink {
+			dst = appendOSC8(dst, c0.Link.Value())
+			lastLink = c0.Link
+		}
+
+		r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+		if r.A11yMode || bidi.IsASCIIRunes(r.sanBuf) {
+			for _, ch := range r.sanBuf {
+				dst = utf8.AppendRune(dst, ch)
+			}
+			continue
+		}
+		r.unshapeBuf = shaper.UnshapePresentationForms(r.sanBuf, r.unshapeBuf)
+		glyphs := shaper.Shape(r.unshapeBuf, &r.shapeScr)
+		r.visBuf = r.visBuf[:0]
+		for _, gl := range glyphs {
+			r.visBuf = append(r.visBuf, gl.Rune)
+		}
+		vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, r.Dir, &r.bidiScr)
+		for _, ch := range vis {
+			if (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069) {
+				continue
+			}
+			dst = utf8.AppendRune(dst, ch)
+		}
+	}
+	g.ClearDirty()
+	if lastLink != (unique.Handle[grid.Hyperlink]{}) {
+		dst = append(dst, "\x1b]8;;\x1b\\"...)
+	}
+	if lastStyle != (unique.Handle[grid.Style]{}) {
+		dst = append(dst, "\x1b[0m"...)
+	}
+	return dst
+}
+
+func appendSGR(dst []byte, st grid.Style) []byte {
+	dst = append(dst, "\x1b[0"...)
+	for bit := uint16(0); bit < 9; bit++ {
+		if st.Attrs&(1<<bit) != 0 {
+			dst = append(dst, ';')
+			dst = strconv.AppendInt(dst, int64(bit+1), 10)
+		}
+	}
+	if st.FG != 0 {
+		switch st.FG >> 24 {
+		case 1:
+			c := st.FG & 0xFF
+			if c < 8 {
+				dst = append(dst, ';')
+				dst = strconv.AppendInt(dst, int64(30+c), 10)
+			} else {
+				dst = append(dst, ';')
+				dst = strconv.AppendInt(dst, int64(90+c-8), 10)
+			}
+		case 2:
+			dst = append(dst, ";38;5;"...)
+			dst = strconv.AppendInt(dst, int64(st.FG&0xFF), 10)
+		case 3:
+			dst = append(dst, ";38;2;"...)
+			dst = strconv.AppendInt(dst, int64((st.FG>>16)&0xFF), 10)
+			dst = append(dst, ';')
+			dst = strconv.AppendInt(dst, int64((st.FG>>8)&0xFF), 10)
+			dst = append(dst, ';')
+			dst = strconv.AppendInt(dst, int64(st.FG&0xFF), 10)
+		}
+	}
+	if st.BG != 0 {
+		switch st.BG >> 24 {
+		case 1:
+			c := st.BG & 0xFF
+			if c < 8 {
+				dst = append(dst, ';')
+				dst = strconv.AppendInt(dst, int64(40+c), 10)
+			} else {
+				dst = append(dst, ';')
+				dst = strconv.AppendInt(dst, int64(100+c-8), 10)
+			}
+		case 2:
+			dst = append(dst, ";48;5;"...)
+			dst = strconv.AppendInt(dst, int64(st.BG&0xFF), 10)
+		case 3:
+			dst = append(dst, ";48;2;"...)
+			dst = append(dst, ';')
+			dst = strconv.AppendInt(dst, int64((st.BG>>16)&0xFF), 10)
+			dst = append(dst, ';')
+			dst = strconv.AppendInt(dst, int64((st.BG>>8)&0xFF), 10)
+			dst = append(dst, ';')
+			dst = strconv.AppendInt(dst, int64(st.BG&0xFF), 10)
+		}
+	}
+	return append(dst, 'm')
+}
+
+func appendOSC8(dst []byte, lk grid.Hyperlink) []byte {
+	dst = append(dst, "\x1b]8;"...)
+	if lk.ID != "" {
+		dst = append(dst, "id="...)
+		dst = append(dst, lk.ID...)
+	}
+	dst = append(dst, ';')
+	dst = append(dst, lk.URI...)
+	return append(dst, "\x1b\\"...)
 }
 
 // GetBuf borrows a *[]byte from sync.Pool.

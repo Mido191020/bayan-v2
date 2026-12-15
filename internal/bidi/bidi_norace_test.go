@@ -36,3 +36,16 @@ func TestLatencyBidiASCII(t *testing.T) {
 		t.Fatalf("ASCII BiDi latency %v > 500ns", perOp)
 	}
 }
+
+func TestAllocsBidiMixedArabic(t *testing.T) {
+	var s Scratch
+	in := []rune("Hello مرحبا 123 (بالعالم) world")
+	ReorderLogicalToVisual(in, DirAuto, &s)
+
+	allocs := testing.AllocsPerRun(50, func() {
+		ReorderLogicalToVisual(in, DirAuto, &s)
+	})
+	if allocs > 0 {
+		t.Fatalf("expected 0 allocs/op on mixed Arabic/LTR BiDi, got %v", allocs)
+	}
+}
