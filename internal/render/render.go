@@ -183,7 +183,23 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		if len(r.rowBuf) == 0 {
 			continue
 		}
-		// Emit SGR/OSC8 from first cell if non-default, and render shaped/BiDi text
+		r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+		if r.A11yMode || bidi.IsASCIIRunes(r.sanBuf) {
+			rowBase := y * g.Cols
+			for x := 0; x < len(r.sanBuf) && x < g.Cols; x++ {
+				cell := g.Cells[rowBase+x]
+				if cell.Style != lastStyle {
+					dst = appendSGR(dst, cell.Style.Value())
+					lastStyle = cell.Style
+				}
+				if cell.Link != lastLink {
+					dst = appendOSC8(dst, cell.Link.Value())
+					lastLink = cell.Link
+				}
+				dst = utf8.AppendRune(dst, r.sanBuf[x])
+			}
+			continue
+		}
 		c0 := g.Cells[y*g.Cols]
 		if c0.Style != lastStyle {
 			dst = appendSGR(dst, c0.Style.Value())
@@ -193,9 +209,10 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			dst = appendOSC8(dst, c0.Link.Value())
 			lastLink = c0.Link
 		}
-
-		r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
-		if r.A11yMode || bidi.IsASCIIRunes(r.sanBuf) {
+		if isFenceRunes(r.sanBuf) {
+			_ = r.isolator.ProcessLine(string(r.sanBuf))
+		}
+		if r.isolator.InFence {
 			for _, ch := range r.sanBuf {
 				dst = utf8.AppendRune(dst, ch)
 			}
@@ -272,7 +289,6 @@ func appendSGR(dst []byte, st grid.Style) []byte {
 			dst = strconv.AppendInt(dst, int64(st.BG&0xFF), 10)
 		case 3:
 			dst = append(dst, ";48;2;"...)
-			dst = append(dst, ';')
 			dst = strconv.AppendInt(dst, int64((st.BG>>16)&0xFF), 10)
 			dst = append(dst, ';')
 			dst = strconv.AppendInt(dst, int64((st.BG>>8)&0xFF), 10)
@@ -292,6 +308,18 @@ func appendOSC8(dst []byte, lk grid.Hyperlink) []byte {
 	dst = append(dst, ';')
 	dst = append(dst, lk.URI...)
 	return append(dst, "\x1b\\"...)
+}
+
+func isFenceRunes(r []rune) bool {
+	i := 0
+	for i < len(r) && (r[i] == ' ' || r[i] == '\t') {
+		i++
+	}
+	if i+2 >= len(r) {
+		return false
+	}
+	return (r[i] == '`' && r[i+1] == '`' && r[i+2] == '`') ||
+		(r[i] == '~' && r[i+1] == '~' && r[i+2] == '~')
 }
 
 // GetBuf borrows a *[]byte from sync.Pool.

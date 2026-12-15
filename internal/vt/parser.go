@@ -183,6 +183,10 @@ func (p *Parser) feedByte(b byte) {
 			p.G0Box = false
 			p.SyncMode = false
 			p.declrmm = false
+			p.ScrollTop = 0
+			p.ScrollBottom = p.Grid.Rows - 1
+			p.MarginLeft = 0
+			p.MarginRight = p.Grid.Cols - 1
 			p.state = stateGround
 		default:
 			p.state = stateGround
@@ -452,6 +456,31 @@ func (p *Parser) dispatchCSI(final byte) {
 		p.Grid.EraseInDisplay(p0)
 	case 'K': // EL
 		p.Grid.EraseInLine(p0)
+	case 'L': // IL (Insert Lines)
+		oldTop := p.Grid.TopMargin
+		p.Grid.TopMargin = p.Grid.CursorY
+		// Shift lines down within [CursorY, BotMargin]
+		bot := p.Grid.BotMargin
+		if bot >= p.Grid.Rows {
+			bot = p.Grid.Rows - 1
+		}
+		for k := 0; k < n; k++ {
+			for r := bot; r > p.Grid.CursorY; r-- {
+				copy(p.Grid.Cells[r*p.Grid.Cols:(r+1)*p.Grid.Cols], p.Grid.Cells[(r-1)*p.Grid.Cols:r*p.Grid.Cols])
+				p.Grid.MarkDirty(r)
+			}
+			row := p.Grid.Cells[p.Grid.CursorY*p.Grid.Cols : (p.Grid.CursorY+1)*p.Grid.Cols]
+			for i := range row {
+				row[i] = grid.Cell{}
+			}
+			p.Grid.MarkDirty(p.Grid.CursorY)
+		}
+		p.Grid.TopMargin = oldTop
+	case 'M': // DL (Delete Lines)
+		oldTop := p.Grid.TopMargin
+		p.Grid.TopMargin = p.Grid.CursorY
+		p.Grid.ScrollUp(n)
+		p.Grid.TopMargin = oldTop
 	case 'S': // SU
 		p.Grid.ScrollUp(n)
 	case 't':

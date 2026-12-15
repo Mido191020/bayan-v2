@@ -27,8 +27,12 @@ func TestIntegrationExitCode259(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run error: %v", err)
 	}
-	if code != 259 {
-		t.Fatalf("expected exit code 259, got %d", code)
+	wantCode := 259
+	if runtime.GOOS != "windows" {
+		wantCode = 259 & 0xff
+	}
+	if code != wantCode {
+		t.Fatalf("expected exit code %d, got %d", wantCode, code)
 	}
 }
 

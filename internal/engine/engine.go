@@ -144,7 +144,7 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 					prevSync = parser.SyncMode
 				}
 				if cfg.Stdout != nil {
-					if g.AltActive && wasAlt {
+					if g.AltActive || wasAlt {
 						_, _ = cfg.Stdout.Write(buf[:n])
 					} else {
 						outBuf = rnd.RenderANSI(g, outBuf)
