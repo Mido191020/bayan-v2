@@ -95,3 +95,33 @@ func TestRenderANSIMidRowSGRAndOSC8Arabic(t *testing.T) {
 		t.Fatalf("expected mid-row OSC 8 hyperlink in output, got %q", out)
 	}
 }
+
+func TestRenderANSIControlSanitization(t *testing.T) {
+	g := grid.New(40, 2)
+	st := unique.Make(grid.Style{})
+	lk := unique.Make(grid.Hyperlink{})
+
+	// Put raw C0/C1 controls and unbalanced RLO (U+202E) into the grid
+	for _, r := range []rune{'A', 0x07, 0x1B, 0x9B, 0x202E, 'B', 'C'} {
+		g.PutRune(r, 1, st, lk)
+	}
+
+	rnd := &Renderer{}
+	out := string(rnd.RenderANSI(g, nil))
+	// Strip the leading cursor-position prefix and SGR/OSC8 wrappers
+	body := strings.TrimPrefix(out, "\x1b[1;1H\x1b[0K")
+	if strings.ContainsRune(body, 0x07) || strings.ContainsRune(body, 0x9B) {
+		t.Fatalf("raw C0/C1 control leaked in RenderANSI body: %q", body)
+	}
+	if strings.ContainsRune(body, 0x202E) {
+		t.Fatalf("unbalanced RLO leaked in RenderANSI body: %q", body)
+	}
+	// Strip valid SGR/OSC8 framing and verify the raw 0x1B between A and B/C was stripped
+	clean := strings.NewReplacer("\x1b[0m", "", "\x1b]8;;\x1b\\", "").Replace(body)
+	if strings.ContainsRune(clean, 0x1B) {
+		t.Fatalf("raw ESC leaked in RenderANSI content: %q", clean)
+	}
+	if clean != "ACB" {
+		t.Fatalf("expected sanitized content %q, got %q", "ACB", clean)
+	}
+}

@@ -62,7 +62,6 @@ func main() {
 	}
 
 run:
-	_ = dir // reserved for RuntimeConfig direction override
 	cols, rows := engine.GetTerminalSize()
 	restore := engine.EnableRawMode()
 	defer restore()
@@ -73,6 +72,7 @@ run:
 		Cols:   cols,
 		Rows:   rows,
 		A11y:   a11y,
+		Dir:    dir,
 		Stdin:  os.Stdin,
 		Stdout: os.Stdout,
 	})

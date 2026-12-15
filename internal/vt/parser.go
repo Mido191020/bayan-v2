@@ -43,11 +43,14 @@ type Parser struct {
 	paramCount  int
 	curParam    int
 	hasParam    bool
-	privateMode bool
-	declrmm     bool
-	oscBuf      []byte
-	SyncMode    bool // DEC 2026 synchronized output
-	G0Box       bool // G0 DEC Special Graphics
+	privateMode  bool
+	interm       byte
+	declrmm      bool
+	oscBuf       []byte
+	SyncMode     bool // DEC 2026 synchronized output
+	ExplicitBidi bool // ECMA-48 SM/RM 8: true = CSI 8 l (Explicit Mode), false = CSI 8 h (Implicit Mode)
+	SCPDir       string // ECMA-48 SCP (CSI 0/1/2 SP k): "", "auto", "ltr", "rtl"
+	G0Box        bool // G0 DEC Special Graphics
 	curStyle    unique.Handle[grid.Style]
 	curLink     unique.Handle[grid.Hyperlink]
 	lastRune    rune
@@ -150,6 +153,7 @@ func (p *Parser) feedByte(b byte) {
 			p.curParam = 0
 			p.hasParam = false
 			p.privateMode = false
+			p.interm = 0
 		case ']':
 			p.state = stateOSCString
 			p.oscBuf = p.oscBuf[:0]
@@ -182,6 +186,8 @@ func (p *Parser) feedByte(b byte) {
 			p.curLink = unique.Make(grid.Hyperlink{})
 			p.G0Box = false
 			p.SyncMode = false
+			p.ExplicitBidi = false
+			p.SCPDir = ""
 			p.declrmm = false
 			p.ScrollTop = 0
 			p.ScrollBottom = p.Grid.Rows - 1
@@ -212,6 +218,9 @@ func (p *Parser) feedByte(b byte) {
 		case b == '?':
 			p.state = stateCSIParam
 			p.privateMode = true
+		case b >= 0x20 && b <= 0x2F:
+			p.interm = b
+			p.state = stateCSIParam
 		case b >= 0x40 && b <= 0x7E:
 			if p.hasParam && p.paramCount < MaxCSIParams {
 				p.params[p.paramCount] = p.curParam
@@ -369,6 +378,12 @@ func (p *Parser) dispatchCSI(final byte) {
 					p.declrmm = true
 				}
 			}
+		} else if p.interm == 0 {
+			for i := 0; i < p.paramCount; i++ {
+				if p.params[i] == 8 {
+					p.ExplicitBidi = false
+				}
+			}
 		}
 	case 'l':
 		if p.privateMode {
@@ -381,6 +396,23 @@ func (p *Parser) dispatchCSI(final byte) {
 				case 69:
 					p.declrmm = false
 				}
+			}
+		} else if p.interm == 0 {
+			for i := 0; i < p.paramCount; i++ {
+				if p.params[i] == 8 {
+					p.ExplicitBidi = true
+				}
+			}
+		}
+	case 'k':
+		if p.interm == ' ' {
+			switch p0 {
+			case 1:
+				p.SCPDir = "ltr"
+			case 2:
+				p.SCPDir = "rtl"
+			default:
+				p.SCPDir = "auto"
 			}
 		}
 	case 'A': // CUU

@@ -31,6 +31,7 @@ type RunConfig struct {
 	Cols    int
 	Rows    int
 	A11y    bool
+	Dir     string
 	Session pty.Session
 	Stdin   io.Reader
 	Stdout  io.Writer
@@ -103,7 +104,9 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 	g := grid.New(int(cols), int(rows))
 	parser := vt.NewParser(g)
 	rnd := &render.Renderer{A11yMode: e.cfg.Load().A11yMode}
-	if dir := os.Getenv("BAYAN_DIR"); dir != "" {
+	if cfg.Dir != "" {
+		rnd.SetDir(cfg.Dir)
+	} else if dir := os.Getenv("BAYAN_DIR"); dir != "" {
 		rnd.SetDir(dir)
 	}
 
@@ -149,7 +152,9 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 		}()
 
 		var outBuf []byte
+		var altSan PassthroughSanitizer
 		prevSync := false
+		prevSCPDir := ""
 		dirty := false
 		var coalesceTimer *time.Timer
 		var coalesceC <-chan time.Time
@@ -179,6 +184,13 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 				}
 				wasAlt := g.AltActive
 				parser.Feed(chunk)
+				rnd.ExplicitBypass = parser.ExplicitBidi
+				if parser.SCPDir != prevSCPDir {
+					prevSCPDir = parser.SCPDir
+					if cfg.Dir == "" && parser.SCPDir != "" {
+						rnd.SetDir(parser.SCPDir)
+					}
+				}
 				if parser.SyncMode != prevSync {
 					if parser.SyncMode {
 						rnd.BeginSyncUpdate()
@@ -189,9 +201,12 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 				}
 				if cfg.Stdout != nil {
 					if g.AltActive || wasAlt {
-						_, _ = cfg.Stdout.Write(chunk)
+						if sanitized := altSan.Sanitize(chunk); len(sanitized) > 0 {
+							_, _ = cfg.Stdout.Write(sanitized)
+						}
 						dirty = false
 					} else {
+						altSan.Reset()
 						dirty = true
 						if coalesceTimer == nil {
 							coalesceTimer = time.NewTimer(render.CoalesceWindow)
@@ -296,6 +311,17 @@ func GetTerminalSize() (int, int) {
 }
 
 // EnableRawMode puts the host terminal into raw/VT mode and returns a restore function.
+// When VTE_VERSION is set, it emits CSI 8 l (Explicit Mode) on startup and restores CSI 8 h on exit.
 func EnableRawMode() func() {
-	return pty.EnableRawMode()
+	rawRestore := pty.EnableRawMode()
+	vte := os.Getenv("VTE_VERSION") != ""
+	if vte {
+		_, _ = os.Stdout.WriteString("\x1b[8l")
+	}
+	return func() {
+		if vte {
+			_, _ = os.Stdout.WriteString("\x1b[8h")
+		}
+		rawRestore()
+	}
 }
