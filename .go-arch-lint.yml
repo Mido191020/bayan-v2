@@ -44,6 +44,12 @@ components:
     in: cmd/bayan-v2
   cmd-gen-ucd:
     in: cmd/gen-ucd
+  pkg-bidi:
+    in: pkg/bidi
+  pkg-shaper:
+    in: pkg/shaper
+  cmd-bayan-wasm:
+    in: cmd/bayan-wasm
 
 deps:
   bidi:
@@ -107,3 +113,16 @@ deps:
   cmd-bayan:
     mayDependOn:
       - engine
+  pkg-bidi:
+    mayDependOn:
+      - bidi
+      - ucd
+  pkg-shaper:
+    mayDependOn:
+      - shaper
+      - ucd
+  cmd-bayan-wasm:
+    mayDependOn:
+      - bidi
+      - shaper
+      - ucd
