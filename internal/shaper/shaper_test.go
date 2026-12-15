@@ -1,0 +1,54 @@
+package shaper
+
+import (
+	"testing"
+	"unsafe"
+)
+
+func TestShapedGlyphSize(t *testing.T) {
+	if sz := unsafe.Sizeof(ShapedGlyph{}); sz != 16 {
+		t.Fatalf("expected ShapedGlyph size 16, got %d", sz)
+	}
+}
+
+func TestShaperLamAlefAndExtendedPassthrough(t *testing.T) {
+	var s Scratch
+	// Lam + Alef -> 0xFEFB, CollapsedCells == 1
+	glyphs := Shape([]rune{0x0644, 0x0627}, &s)
+	if len(glyphs) != 1 || glyphs[0].Rune != 0xFEFB || s.CollapsedCells != 1 {
+		t.Fatalf("unexpected Lam-Alef result: %+v, collapsed=%d", glyphs, s.CollapsedCells)
+	}
+
+	// Extended Arabic passthrough: 0750, 06CE, 06B5, 06AC, 1EE00
+	ext := []rune{0x0750, 0x06CE, 0x06B5, 0x06AC, 0x1EE00}
+	out := Shape(ext, &s)
+	if len(out) != len(ext) {
+		t.Fatalf("expected %d glyphs, got %d", len(ext), len(out))
+	}
+	for i, g := range out {
+		if g.Rune != ext[i] {
+			t.Errorf("extended rune[%d] = %U, want %U", i, g.Rune, ext[i])
+		}
+	}
+}
+
+func TestAllocsShaper(t *testing.T) {
+	var s Scratch
+	in := []rune{0x0633, 0x0644, 0x0627, 0x0645}
+	Shape(in, &s)
+	allocs := testing.AllocsPerRun(100, func() {
+		Shape(in, &s)
+	})
+	if allocs > 0 {
+		t.Fatalf("expected 0 allocs/op, got %v", allocs)
+	}
+}
+
+func FuzzShaper(f *testing.F) {
+	f.Add("\u0633\u0644\u0627\u0645")
+	f.Add("\u0644\u0627")
+	var s Scratch
+	f.Fuzz(func(t *testing.T, str string) {
+		_ = Shape([]rune(str), &s)
+	})
+}
