@@ -5,6 +5,10 @@ project_name: bayan-v2
 env:
   - CGO_ENABLED=0
 
+before:
+  hooks:
+    - go-winres make --in cmd/bayan-v2/winres/winres.json --out cmd/bayan-v2/rsrc
+
 builds:
   - id: bayan-unix
     main: ./cmd/bayan-v2
@@ -62,12 +66,21 @@ checksum:
 
 scoops:
   - name: bayan-v2
+    repository:
+      owner: Mido191020
+      name: scoop-bucket
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     homepage: https://github.com/Mido191020/bayan-v2
     description: Clean-room BiDi and Perso-Arabic terminal proxy
     license: MIT
 
 winget:
   - name: bayan-v2
+    package_identifier: Mido191020.bayan-v2
     publisher: Mido191020
+    repository:
+      owner: Mido191020
+      name: winget-pkgs
+      token: "{{ .Env.WINGET_GITHUB_TOKEN }}"
     short_description: Clean-room BiDi and Perso-Arabic terminal proxy
     license: MIT

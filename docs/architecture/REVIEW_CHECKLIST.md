@@ -38,3 +38,18 @@
 | 8 | `.go-arch-lint.yml`, `.golangci.yml`, `.github/workflows/ci.yml`, `.goreleaser.yaml`, `testdata/torture_100.json` pass strict YAML/JSON validation | **PASS** | `yaml.safe_load` & `ConvertFrom-Json` exited `0` |
 | 9 | Zero raw RTL characters appear in `testdata/torture_100.json` or any config/fuzz file (`\uXXXX` escapes only) | **PASS** | Byte scan `> 127` → `0` occurrences |
 | 10 | `docs/architecture/REVIEW_CHECKLIST.md` is written and `git status` is clean | **PASS** | Committed on `feat/m0-architecture-and-infra` |
+
+---
+
+## Phase 1 Remediation Pass (12/12 Findings Resolved)
+
+- **P0.1 (`CGO_ENABLED=1` for `-race`):** Removed job-level `CGO_ENABLED: "0"` in `.github/workflows/ci.yml` and `Makefile` `verify:`; set `CGO_ENABLED=1` on `-race` / `synctest` steps and `CGO_ENABLED=0` on build-matrix steps only.
+- **P0.2 (`testdata/torture_100.json`):** Fixed double-escaping (`\uXXXX` single-escaped, `0` raw bytes `> 0x7F`) and corrected Arabic/BiDi ground truths (`T001`/`T002`/`T003`/`T006`/`T008`–`T012`/`T014`).
+- **P0.3 (`testdata/fuzz/`):** Replaced UTF-16 surrogates with `\U000XXXXX` Go escapes in `utf8_split` and `join_and_cluster`; documented `<pkg>/testdata/fuzz/<FuzzName>/` sync in `02_PACKAGE_DAG_AND_CONTRACTS.md` and `Makefile`.
+- **P0.4 (`.golangci.yml`):** Migrated `issues.exclude-rules` to v2 `linters.exclusions.rules` and narrowed `cmd/` `forbidigo` exemption to `(os\.Exit|fmt\.Print)`.
+- **P0.5 (`.goreleaser.yaml`):** Added `before.hooks` (`go-winres`), `scoops[].repository`, `winget[].repository`, and `package_identifier`.
+- **P0.6 (`.go-arch-lint.yml`):** Updated `vendors.x-sys.in` to `golang.org/x/sys/**` and removed `parity` from `cmd-bayan.mayDependOn`.
+- **P1.7 (`govet fieldalignment`):** Reordered `ShapedGlyph` (`16 B`), `Isolator` (`16 B`), and `DiffReport` (`64 B`) in `02_PACKAGE_DAG_AND_CONTRACTS.md`.
+- **P1.8 / P1.9 (C4 Level 3 DAG):** Synced `01_SYSTEM_DESIGN.md` with `.go-arch-lint.yml` (removed `REN --> VT`, added `VT --> WID`, `SEC --> UCD`, `ENG --> {VT, GRD, BID, SHP}`, `PAR --> {VT, GRD, REN}`).
+- **P1.10 / P2.11 (CI Pinning & Real Gates):** Pinned `go-arch-lint@v3.2.0` and `govulncheck@v1.1.4`, annotated upstream action tags, added C30 + `setx` CI check, and aligned `04_SECURITY_AND_THREAT_MODEL.md` oracle references.
+- **P2.12 (Pugh Matrices):** Normalized Baseline (datum) columns to `0` in `ADR-003`..`ADR-006`.

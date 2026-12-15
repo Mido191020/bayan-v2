@@ -19,26 +19,24 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      CGO_ENABLED: "0"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Setup Go 1.24
-        uses: actions/setup-go@d35c59abb061a4a6b38e8c5600a4981c1545941c
+        uses: actions/setup-go@d35c59abb061a4a6b38e8c5600a4981c1545941c # v5.5.0
         with:
           go-version: "1.24"
           cache: true
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@1481404843c368bc19ca9406f87d6e0fc97bd843
+        uses: golangci/golangci-lint-action@1481404843c368bc19ca9406f87d6e0fc97bd843 # v7.0.0
         with:
           version: v2.1.6
 
       - name: Run go-arch-lint
         shell: bash
-        run: go run github.com/fe3dback/go-arch-lint@latest check
+        run: go run github.com/fe3dback/go-arch-lint@v3.2.0 check
 
       - name: Verify zero net/http imports and go mod tidy
         shell: bash
@@ -57,11 +55,15 @@ jobs:
 
       - name: Run unit, UCD, race, shuffle, vet tests
         shell: bash
+        env:
+          CGO_ENABLED: "1"
         run: |
           go test -race -shuffle=on -vet=all -count=1 ./...
 
       - name: Run synctest deterministic timer gates
         shell: bash
+        env:
+          CGO_ENABLED: "1"
         run: |
           GOEXPERIMENT=synctest go test -race -tags=goexperiment.synctest ./internal/vt ./internal/render
 
@@ -73,10 +75,28 @@ jobs:
       - name: Run govulncheck
         shell: bash
         run: |
-          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+
+      - name: Enforce C30 (no -s -w/upx/garble on Windows) and no setx in PowerShell
+        shell: bash
+        run: |
+          if grep -E 'GOOS=windows.*(-s -w|upx|garble)' Makefile; then
+            echo "ERROR: Forbidden Windows strip/pack flag in Makefile (C30)"
+            exit 1
+          fi
+          if grep -iE '(-s -w|upx|garble)' .goreleaser.yaml | grep -qi 'windows'; then
+            echo "ERROR: Forbidden Windows strip/pack flag in .goreleaser.yaml (C30)"
+            exit 1
+          fi
+          if find . -name '*.ps1' -exec grep -iH '\bsetx\b' {} + | grep -q .; then
+            echo "ERROR: Forbidden setx usage in PowerShell script"
+            exit 1
+          fi
 
       - name: Build 6 OS/arch targets + wasip1/wasm
         shell: bash
+        env:
+          CGO_ENABLED: "0"
         run: |
           GOOS=windows GOARCH=amd64 go build -trimpath ./cmd/bayan-v2
           GOOS=windows GOARCH=arm64 go build -trimpath ./cmd/bayan-v2

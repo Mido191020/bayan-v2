@@ -60,13 +60,19 @@ flowchart TB
 flowchart TD
     CMD["cmd/bayan-v2"] --> ENG["internal/engine"]
     PAR["internal/parity"] --> ENG
+    PAR --> VT["internal/vt"]
+    PAR --> GRD["internal/grid"]
+    PAR --> REN["internal/render"]
     ENG --> CON["internal/conpty"]
     ENG --> PTY["internal/pty"]
     ENG --> A11Y["internal/a11y"]
-    ENG --> REN["internal/render"]
+    ENG --> REN
+    ENG --> VT
+    ENG --> GRD
+    ENG --> BID["internal/bidi"]
+    ENG --> SHP["internal/shaper"]
     CON --> PTY
-    REN --> VT["internal/vt"]
-    REN --> GRD["internal/grid"]
+    REN --> GRD
     REN --> ISO["internal/isolate"]
     REN --> SEC["internal/security"]
     REN --> SHP["internal/shaper"]
@@ -74,6 +80,8 @@ flowchart TD
     REN --> WID["internal/width"]
     VT --> GRD
     VT --> SEC
+    VT --> WID
+    SEC --> UCD["internal/ucd"]
     GRD --> WID
     ISO --> WID
     SHP --> UCD["internal/ucd"]

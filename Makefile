@@ -1,7 +1,7 @@
 .PHONY: verify arch-lint lint bench fuzz codegen build-matrix
 
 verify: arch-lint lint
-	CGO_ENABLED=0 go test -race -shuffle=on -vet=all -count=1 ./...
+	go test -race -shuffle=on -vet=all -count=1 ./...
 
 arch-lint:
 	go-arch-lint check
@@ -13,6 +13,7 @@ lint:
 bench:
 	go test -run=^$$ -bench=. -benchmem -count=10 ./internal/bidi ./internal/shaper ./internal/render
 
+# testdata/fuzz/ is the canonical seed mirror; M2-M6 packages sync seeds into <pkg>/testdata/fuzz/<FuzzName>/
 fuzz:
 	go test -fuzz=FuzzVTParser -fuzztime=30s ./internal/vt
 	go test -fuzz=FuzzBidi -fuzztime=30s ./internal/bidi

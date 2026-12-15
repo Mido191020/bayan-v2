@@ -117,7 +117,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
      ```
    - Pre/Post: Every `ShapedGlyph.LogIndex` maps to a valid index in `in`; `ModeLogical` emits zero `U+FE70–FEFF` forms.
 3. **Memory Layout & Allocation Budget**
-   - `ShapedGlyph`: `Rune` (4 B, off 0), `LogIndex` (8 B, off 8), `CellWidth` (1 B, off 16), `Flags` (1 B, off 17) — `24 B` total, **0 GC pointers**.
+   - `ShapedGlyph`: `LogIndex` (8 B, off 0), `Rune` (4 B, off 8), `CellWidth` (1 B, off 12), `Flags` (1 B, off 13) — `16 B` total (`0` wasted mid-struct padding), **0 GC pointers**.
    - Hot-Path Budget: `0 allocs/op` when caller supplies reusable `out` slice.
 4. **Dependency DAG Rules (`.go-arch-lint.yml`)**
    - Allowed Imports: `internal/ucd`.
@@ -243,7 +243,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
      ```
    - Pre/Post: Every `LRI` (`U+2066`) emitted by `PreIsolate` is balanced by a `PDI` (`U+2069`) on the same line.
 3. **Memory Layout & Allocation Budget**
-   - `Isolator`: `FenceChar` (4 B), `FenceLen` (8 B), `InCodeFence` (1 B), `Profile` (1 B) — `24 B`, **0 GC pointers**.
+   - `Isolator`: `FenceLen` (8 B, off 0), `FenceChar` (4 B, off 8), `InCodeFence` (1 B, off 12), `Profile` (1 B, off 13) — `16 B` total, **0 GC pointers**.
    - Hot-Path Budget: `0 allocs/op` with caller-owned `out`.
 4. **Dependency DAG Rules (`.go-arch-lint.yml`)**
    - Allowed Imports: `iter`, `internal/width`.
@@ -456,14 +456,14 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
      ```go
      type DiffReport struct {
          FixtureID   string
-         Passed      bool
          V1Visual    string
          V2Visual    string
          LatencyDiff time.Duration
+         Passed      bool
      }
      func CompareFixture(fx Fixture, v1Bin string, v2Eng engine.Engine) DiffReport
      ```
-   - Pre/Post: Zero raw RTL in `torture_100.json`; all chunk sizes `[1, 7, 64, 4096]` produce byte-identical final grids.
+   - Pre/Post: Zero raw RTL in `torture_100.json`; all chunk sizes `[1, 7, 64, 4096]` produce byte-identical final grids. `testdata/fuzz/` is the canonical seed mirror; M2–M6 packages sync seeds into `<pkg>/testdata/fuzz/<FuzzName>/` where `go test -fuzz` auto-discovers them.
 3. **Memory Layout & Allocation Budget**
    - `DiffReport`: `FixtureID`, `V1Visual`, `V2Visual` (48 B, ptrs) first, `LatencyDiff` (8 B), `Passed` (1 B) — test-only package.
 4. **Dependency DAG Rules (`.go-arch-lint.yml`)**

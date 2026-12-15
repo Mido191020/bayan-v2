@@ -9,7 +9,7 @@ exclude:
 
 vendors:
   x-sys:
-    in: golang.org/x/sys
+    in: golang.org/x/sys/**
 
 components:
   ucd:
@@ -109,6 +109,5 @@ deps:
   cmd-bayan:
     mayDependOn:
       - engine
-      - parity
   cmd-gen-ucd:
     canUse: []

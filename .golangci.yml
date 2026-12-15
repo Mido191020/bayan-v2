@@ -58,12 +58,13 @@ linters:
         - pattern: 'golang\.org/x/text/unicode/norm\.NFK[CD]'
           msg: "Never run NFKC/NFKD on terminal or clipboard text"
 
-issues:
-  exclude-rules:
-    - path: "cmd/"
-      linters:
-        - forbidigo
-    - path: "_test\\.go"
-      linters:
-        - forbidigo
-        - gosec
+  exclusions:
+    rules:
+      - path: "cmd/"
+        linters:
+          - forbidigo
+        text: "(os\\.Exit|fmt\\.Print)"
+      - path: "_test\\.go"
+        linters:
+          - forbidigo
+          - gosec
