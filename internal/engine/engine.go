@@ -1,0 +1,195 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"sync"
+	"sync/atomic"
+
+	"github.com/Mido191020/bayan-v2/internal/a11y"
+	"github.com/Mido191020/bayan-v2/internal/grid"
+	"github.com/Mido191020/bayan-v2/internal/pty"
+	"github.com/Mido191020/bayan-v2/internal/render"
+	"github.com/Mido191020/bayan-v2/internal/vt"
+)
+
+// RuntimeConfig holds hot-reloadable engine configuration.
+type RuntimeConfig struct {
+	Cols     int
+	Rows     int
+	A11yMode bool
+}
+
+// RunConfig configures a single Engine.Run invocation.
+type RunConfig struct {
+	Args    []string
+	Cols    int
+	Rows    int
+	A11y    bool
+	Session pty.Session
+	Stdin   io.Reader
+	Stdout  io.Writer
+}
+
+// Engine is the Strangler Fig contract decoupling CLI from the text engine.
+type Engine interface {
+	Run(ctx context.Context, cfg RunConfig) (exitCode int, err error)
+}
+
+// DefaultEngine implements Engine with atomic.Pointer[RuntimeConfig].
+type DefaultEngine struct {
+	cfg atomic.Pointer[RuntimeConfig]
+}
+
+// New creates a DefaultEngine.
+func New() *DefaultEngine {
+	e := &DefaultEngine{}
+	e.cfg.Store(&RuntimeConfig{Cols: 80, Rows: 24})
+	return e
+}
+
+// Run executes the 3-goroutine supervision loop, honoring BAYAN_ACTIVE=1 and TERM=dumb bypasses.
+func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
+	if os.Getenv("BAYAN_ACTIVE") == "1" || os.Getenv("TERM") == "dumb" {
+		return 0, nil
+	}
+	cols, rows := pty.ClampSize(uint16(cfg.Cols), uint16(cfg.Rows))
+	a11yState := a11y.Detect()
+	e.cfg.Store(&RuntimeConfig{
+		Cols:     int(cols),
+		Rows:     int(rows),
+		A11yMode: cfg.A11y || a11yState.ScreenReader,
+	})
+
+	sess := cfg.Session
+	if sess == nil {
+		var cmd string
+		var args []string
+		if len(cfg.Args) > 0 {
+			cmd = cfg.Args[0]
+			args = cfg.Args[1:]
+		}
+		var err error
+		sess, err = startSession(ctx, pty.Config{
+			Command: cmd,
+			Args:    args,
+			Cols:    cols,
+			Rows:    rows,
+		})
+		if err != nil {
+			return 1, err
+		}
+	}
+
+	g := grid.New(int(cols), int(rows))
+	parser := vt.NewParser(g)
+	rnd := &render.Renderer{A11yMode: e.cfg.Load().A11yMode}
+
+	var wg sync.WaitGroup
+	// G1: stdin -> session
+	if cfg.Stdin != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 4096)
+			for {
+				n, err := cfg.Stdin.Read(buf)
+				if n > 0 {
+					_, _ = sess.Write(buf[:n])
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+
+	// G2: session -> vt -> grid -> render -> stdout
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 4096)
+		var outBuf []byte
+		for {
+			n, err := sess.Read(buf)
+			if n > 0 {
+				parser.Feed(buf[:n])
+				if cfg.Stdout != nil {
+					outBuf = rnd.RenderGrid(g, outBuf)
+					_, _ = cfg.Stdout.Write(outBuf)
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	// G3: context cancellation / teardown
+	done := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-ctx.Done():
+			_ = sess.Close()
+		case <-done:
+		}
+	}()
+
+	code, err := sess.Wait()
+	close(done)
+	_ = sess.Close()
+	wg.Wait()
+	return code, err
+}
+
+// DoctorReport is the JSON output of `bayan doctor --json`.
+type DoctorReport struct {
+	Version    string            `json:"version"`
+	FontFace   string            `json:"font_face"`
+	AllowedEnv map[string]string `json:"allowed_env"`
+}
+
+var doctorAllowlist = []string{
+	"TERM",
+	"TERM_PROGRAM",
+	"TERM_PROGRAM_VERSION",
+	"COLORTERM",
+	"WT_SESSION",
+	"WT_PROFILE_ID",
+	"ConEmuPID",
+	"LANG",
+	"LC_ALL",
+	"LC_CTYPE",
+	"NO_COLOR",
+	"CLICOLOR",
+	"CLICOLOR_FORCE",
+	"BAYAN_A11Y",
+	"BAYAN_ACTIVE",
+	"BAYAN_DIR",
+	"BAYAN_SHAPE",
+	"BAYAN_ISOLATE",
+}
+
+// BuildDoctorReport builds a DoctorReport using a strict environment allowlist.
+func BuildDoctorReport(version string) DoctorReport {
+	env := make(map[string]string, len(doctorAllowlist))
+	for _, k := range doctorAllowlist {
+		if v, ok := os.LookupEnv(k); ok {
+			env[k] = v
+		}
+	}
+	return DoctorReport{
+		Version:    version,
+		FontFace:   "Cascadia Mono, Courier New",
+		AllowedEnv: env,
+	}
+}
+
+// MarshalDoctorJSON serializes the doctor report.
+func MarshalDoctorJSON(version string) ([]byte, error) {
+	return json.Marshal(BuildDoctorReport(version))
+}

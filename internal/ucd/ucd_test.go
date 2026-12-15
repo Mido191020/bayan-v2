@@ -1,0 +1,81 @@
+package ucd
+
+import (
+	"testing"
+	"unicode/utf8"
+)
+
+func TestGeneratedTablesSanity(t *testing.T) {
+	if UCDVersion != "18.0.0" {
+		t.Fatalf("expected UCDVersion 18.0.0, got %s", UCDVersion)
+	}
+
+	cases := []struct {
+		name string
+		r    rune
+		bidi BidiClass
+		join JoinType
+		w    int
+	}{
+		{"U+FDFD Bismillah = AL", 0xFDFD, BidiAL, JoinU, 1},
+		{"U+060C Arabic Comma = CS (C01)", 0x060C, BidiCS, JoinU, 1},
+		{"U+061B Arabic Semicolon = AL (C02)", 0x061B, BidiAL, JoinU, 1},
+		{"U+061F Arabic Question = AL (C02)", 0x061F, BidiAL, JoinU, 1},
+		{"U+0640 Tatweel = C", 0x0640, BidiAL, JoinC, 1},
+		{"U+06BA Noon Ghunna = R", 0x06BA, BidiAL, JoinR, 1},
+		{"U+2028 Line Sep = WS", 0x2028, BidiWS, JoinU, 1},
+		{"U+06E5 Small Waw = AL width 1", 0x06E5, BidiAL, JoinU, 1},
+		{"U+06E6 Small Yeh = AL width 1", 0x06E6, BidiAL, JoinU, 1},
+		{"U+0649 Alef Maksura = D", 0x0649, BidiAL, JoinD, 1},
+		{"U+2500 Box Drawing = ON width 1 (C13)", 0x2500, BidiON, JoinU, 1},
+		{"U+FD3E Ornate Left Paren = ON (B5)", 0xFD3E, BidiON, JoinU, 1},
+		{"U+FD3F Ornate Right Paren = ON (B5)", 0xFD3F, BidiON, JoinU, 1},
+		{"U+202F NNBSP = CS (T012)", 0x202F, BidiCS, JoinU, 1},
+		{"U+06DD End of Ayah = U", 0x06DD, BidiAN, JoinU, 1},
+		{"U+0750 Beh 3-dots = D", 0x0750, BidiAL, JoinD, 1},
+		{"U+0759 Dal 2-dots = R", 0x0759, BidiAL, JoinR, 1},
+		{"U+08A0 Beh V-below = D", 0x08A0, BidiAL, JoinD, 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LookupBidi(tc.r); got != tc.bidi {
+				t.Errorf("LookupBidi(%U) = %d, want %d", tc.r, got, tc.bidi)
+			}
+			if got := LookupJoin(tc.r); got != tc.join {
+				t.Errorf("LookupJoin(%U) = %d, want %d", tc.r, got, tc.join)
+			}
+			if got := LookupWidth(tc.r); got != tc.w {
+				t.Errorf("LookupWidth(%U) = %d, want %d", tc.r, got, tc.w)
+			}
+		})
+	}
+}
+
+func TestInvalidRuneSafety(t *testing.T) {
+	invalids := []rune{-1, -100, utf8.MaxRune + 1, 0x7FFFFFFF}
+	for _, r := range invalids {
+		if got := LookupBidi(r); got != BidiL {
+			t.Errorf("LookupBidi(%d) = %d, want BidiL", r, got)
+		}
+		if got := LookupJoin(r); got != JoinU {
+			t.Errorf("LookupJoin(%d) = %d, want JoinU", r, got)
+		}
+		if got := LookupWidth(r); got != 0 {
+			t.Errorf("LookupWidth(%d) = %d, want 0", r, got)
+		}
+	}
+}
+
+func TestAllocsUCD(t *testing.T) {
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = LookupBidi(0x0627)
+		_ = LookupJoin(0x0649)
+		_ = LookupWidth(0xFDFD)
+		_, _ = LookupMirror('(')
+		_, _ = LookupBracket('[')
+	})
+	if allocs > 0 {
+		t.Fatalf("expected 0 allocs/op, got %v", allocs)
+	}
+}

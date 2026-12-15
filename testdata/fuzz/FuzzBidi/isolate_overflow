@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\u2067\u202b\u2068\u2069\u202c\u2069")

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bayan v2 Autonomous Builder <builder@bayan.local>
+Date: Tue, 15 Dec 2026 18:30:00 +0200
+Subject: [PATCH 3/7] doctor: emit Cascadia Mono, Courier New fallback (C12)
+
+---
+ internal/doctor/wt_fragment.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/internal/doctor/wt_fragment.go b/internal/doctor/wt_fragment.go
+--- a/internal/doctor/wt_fragment.go
++++ b/internal/doctor/wt_fragment.go
+@@ -10,7 +10,7 @@ const wtFragmentJSON = `{
+   "profiles": [
+     {
+       "name": "Bayan",
+-      "font": { "face": "Cascadia Mono" }
++      "font": { "face": "Cascadia Mono, Courier New" }
+     }
+   ]
+ }`
+-- 
+2.47.0
