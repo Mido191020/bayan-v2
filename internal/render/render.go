@@ -103,6 +103,15 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 			} else {
 				// Pipeline order: Sanitize -> SplitBarriers/PreIsolate -> Shape (LOGICAL) -> BiDi (VISUAL)
 				r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+				if bidi.IsASCIIRunes(r.sanBuf) {
+					for _, ch := range r.sanBuf {
+						dst = utf8.AppendRune(dst, ch)
+					}
+					if y+1 < g.Rows {
+						dst = append(dst, '\n')
+					}
+					continue
+				}
 				rowStr := string(r.sanBuf)
 				segs := isolate.SplitBarriers(rowStr)
 				hasTable := false
