@@ -97,6 +97,9 @@ func nonASCIIBidi(r rune) BidiClass {
 	case (r >= 0x0780 && r <= 0x07BF) || (r >= 0x07C0 && r <= 0x07FF) ||
 		(r >= 0x0800 && r <= 0x085F) || (r >= 0xFB1D && r <= 0xFB4F):
 		return BidiR
+	// Emojis & Regional Indicators = ON
+	case (r >= 0x1F1E6 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF):
+		return BidiON
 	// Combining Diacritical Marks & Tag characters
 	case (r >= 0x0300 && r <= 0x036F) || (r >= 0xFE00 && r <= 0xFE0F) ||
 		(r >= 0x200B && r <= 0x200D) || r == 0xFEFF || (r >= 0xE0000 && r <= 0xE007F):

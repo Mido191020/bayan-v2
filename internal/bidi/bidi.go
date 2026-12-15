@@ -146,6 +146,31 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, s *Scratch) ([]run
 	}
 
 	// W1: NSM takes previous class (or sos)
+	// Also treat LRI..PDI spans as BidiL so isolated tokens stay LTR
+	inLRI := false
+	for i := 0; i < n; i++ {
+		if logical[i] == 0x2066 {
+			inLRI = true
+			if baseLevel%2 == 1 {
+				s.classes[i] = ucd.BidiR
+			} else {
+				s.classes[i] = ucd.BidiON
+			}
+			continue
+		}
+		if logical[i] == 0x2069 {
+			inLRI = false
+			if baseLevel%2 == 1 {
+				s.classes[i] = ucd.BidiR
+			} else {
+				s.classes[i] = ucd.BidiON
+			}
+			continue
+		}
+		if inLRI {
+			s.classes[i] = ucd.BidiL
+		}
+	}
 	prev := ucd.BidiL
 	if baseLevel%2 == 1 {
 		prev = ucd.BidiR
@@ -345,7 +370,7 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, s *Scratch) ([]run
 	for i := 0; i < n; {
 		// Detect reversed cluster: if s.order[i] > s.order[i+1] and they belong to same cluster
 		j := i + 1
-		for j < n && s.order[j] == s.order[j-1]-1 && isClusterContinuation(logical[s.order[j-1]]) {
+		for j < n && s.order[j] == s.order[j-1]-1 && (isClusterContinuation(logical[s.order[j-1]]) || logical[s.order[j]] == 0x200D) {
 			j++
 		}
 		if j-i > 1 {

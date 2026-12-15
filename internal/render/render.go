@@ -7,6 +7,7 @@ import (
 
 	"github.com/Mido191020/bayan-v2/internal/bidi"
 	"github.com/Mido191020/bayan-v2/internal/grid"
+	"github.com/Mido191020/bayan-v2/internal/isolate"
 	"github.com/Mido191020/bayan-v2/internal/security"
 	"github.com/Mido191020/bayan-v2/internal/shaper"
 )
@@ -28,6 +29,7 @@ var bufPool = sync.Pool{
 // Renderer renders a Grid into ANSI/UTF-8 bytes using pooled *[]byte buffers.
 type Renderer struct {
 	A11yMode   bool
+	Dir        bidi.ParagraphDir
 	bidiScr    bidi.Scratch
 	shapeScr   shaper.Scratch
 	rowBuf     []rune
@@ -37,6 +39,18 @@ type Renderer struct {
 	syncActive bool
 	syncTimer  *time.Timer
 	OnSyncEnd  func()
+}
+
+// SetDir sets the paragraph direction from "ltr", "rtl", or "auto".
+func (r *Renderer) SetDir(dir string) {
+	switch dir {
+	case "ltr":
+		r.Dir = bidi.DirLTR
+	case "rtl":
+		r.Dir = bidi.DirRTL
+	default:
+		r.Dir = bidi.DirAuto
+	}
 }
 
 // BeginSyncUpdate starts DEC 2026 synchronized output with a 1s watchdog.
@@ -87,16 +101,45 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 					dst = utf8.AppendRune(dst, ch)
 				}
 			} else {
-				// Pipeline order: Sanitize -> Shape (LOGICAL) -> BiDi (VISUAL)
+				// Pipeline order: Sanitize -> SplitBarriers/PreIsolate -> Shape (LOGICAL) -> BiDi (VISUAL)
 				r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
-				glyphs := shaper.Shape(r.sanBuf, &r.shapeScr)
-				r.visBuf = r.visBuf[:0]
-				for _, gl := range glyphs {
-					r.visBuf = append(r.visBuf, gl.Rune)
+				rowStr := string(r.sanBuf)
+				segs := isolate.SplitBarriers(rowStr)
+				hasTable := false
+				for _, seg := range segs {
+					if seg == "│" {
+						hasTable = true
+						break
+					}
 				}
-				vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, bidi.DirAuto, &r.bidiScr)
-				for _, ch := range vis {
-					dst = utf8.AppendRune(dst, ch)
+				for _, seg := range segs {
+					if seg == "│" || seg == "|" || seg == "\t" {
+						dst = append(dst, seg...)
+						continue
+					}
+					if !hasTable && len(segs) > 1 && len(seg) > 1 && seg[0] == ' ' {
+						dst = append(dst, ' ')
+						seg = seg[1:]
+					}
+					isoSeg := isolate.PreIsolate(seg)
+					segRunes := []rune(isoSeg)
+					glyphs := shaper.Shape(segRunes, &r.shapeScr)
+					r.visBuf = r.visBuf[:0]
+					for _, gl := range glyphs {
+						r.visBuf = append(r.visBuf, gl.Rune)
+					}
+					vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, r.Dir, &r.bidiScr)
+					for _, ch := range vis {
+						if (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069) {
+							continue
+						}
+						dst = utf8.AppendRune(dst, ch)
+					}
+					if hasTable && r.shapeScr.CollapsedCells > 0 {
+						for p := 0; p < r.shapeScr.CollapsedCells; p++ {
+							dst = append(dst, ' ')
+						}
+					}
 				}
 			}
 		}

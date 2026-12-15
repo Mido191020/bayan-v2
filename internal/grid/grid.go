@@ -266,6 +266,9 @@ func (g *Grid) RowRunes(y int, dst []rune) []rune {
 	for i := 0; i <= lastNonZero; i++ {
 		r := row[i].Rune
 		if r == 0 {
+			if i > 0 && row[i-1].Width == 2 {
+				continue // skip wide-cell spacer
+			}
 			r = ' '
 		}
 		dst = append(dst, r)

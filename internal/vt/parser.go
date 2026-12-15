@@ -20,6 +20,7 @@ const (
 	stateDCSString  = 5
 	stateCharsetG0  = 6
 	stateAPCString  = 7
+	stateDCSEscape  = 8
 )
 
 // Parser is a chunk-invariant Paul Williams VT500 state machine.
@@ -102,6 +103,7 @@ func (p *Parser) feedByte(b byte) {
 		case b == 0x1B: // ESC
 			p.state = stateEscape
 		case b == '\n':
+			p.Grid.CarriageReturn()
 			p.Grid.NewLine()
 		case b == '\r':
 			p.Grid.CarriageReturn()
@@ -191,12 +193,23 @@ func (p *Parser) feedByte(b byte) {
 			return
 		}
 		if b == 0x1B {
-			p.state = stateEscape
+			if p.state == stateDCSString {
+				p.state = stateDCSEscape
+			} else {
+				p.state = stateEscape
+			}
 			p.oscBuf = p.oscBuf[:0]
 			return
 		}
 		if len(p.oscBuf) < MaxStringBytes {
 			p.oscBuf = append(p.oscBuf, b)
+		}
+
+	case stateDCSEscape:
+		if b == '\\' {
+			p.state = stateGround
+		} else {
+			p.state = stateDCSString
 		}
 	}
 }

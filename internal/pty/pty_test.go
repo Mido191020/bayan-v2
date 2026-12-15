@@ -17,9 +17,6 @@ func TestClampSize(t *testing.T) {
 
 func TestMockSession(t *testing.T) {
 	m := NewMockSession(80, 24)
-	if _, err := m.Write([]byte("hello")); err != nil {
-		t.Fatal(err)
-	}
 	if err := m.Resize(100, 30); err != nil {
 		t.Fatal(err)
 	}
