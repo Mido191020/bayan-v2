@@ -1,0 +1,25 @@
+# Binaries and build artifacts
+/bin/
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.syso
+*.test
+*.out
+
+# Coverage and profiling
+coverage.out
+*.prof
+
+# Environment and secrets
+.env
+.env.*
+config/env_vars_backup.json
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
