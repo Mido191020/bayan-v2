@@ -36,7 +36,7 @@ jobs:
 
       - name: Run go-arch-lint
         shell: bash
-        run: go run github.com/fe3dback/go-arch-lint@v3.2.0 check
+        run: go run github.com/fe3dback/go-arch-lint@v1.19.3 check
 
       - name: Verify zero net/http imports and go mod tidy
         shell: bash
@@ -75,7 +75,7 @@ jobs:
       - name: Run govulncheck
         shell: bash
         run: |
-          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
       - name: Enforce C30 (no -s -w/upx/garble on Windows) and no setx in PowerShell
         shell: bash
@@ -84,10 +84,23 @@ jobs:
             echo "ERROR: Forbidden Windows strip/pack flag in Makefile (C30)"
             exit 1
           fi
-          if grep -iE '(-s -w|upx|garble)' .goreleaser.yaml | grep -qi 'windows'; then
-            echo "ERROR: Forbidden Windows strip/pack flag in .goreleaser.yaml (C30)"
-            exit 1
-          fi
+          python3 -c '
+          import sys, yaml
+          cfg = yaml.safe_load(open(".goreleaser.yaml", encoding="utf-8"))
+          bad = ("-s", "-w", "upx", "garble")
+          for b in cfg.get("builds", []):
+              if "windows" in b.get("goos", []):
+                  vals = []
+                  for k in ("ldflags", "flags", "hooks"):
+                      v = b.get(k, [])
+                      vals.extend(v if isinstance(v, list) else [str(v)])
+                  joined = " ".join(str(x) for x in vals).lower()
+                  if any(tok in joined for tok in bad):
+                      sys.exit(f"ERROR: Forbidden Windows strip/pack flag in .goreleaser.yaml build {b.get(\"id\")} (C30)")
+          for u in cfg.get("upx", []):
+              if "windows" in u.get("goos", []) or not u.get("goos"):
+                  sys.exit("ERROR: Forbidden top-level upx for Windows in .goreleaser.yaml (C30)")
+          '
           if find . -name '*.ps1' -exec grep -iH '\bsetx\b' {} + | grep -q .; then
             echo "ERROR: Forbidden setx usage in PowerShell script"
             exit 1
