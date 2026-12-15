@@ -1,6 +1,8 @@
 package parity
 
 import (
+	"bytes"
+
 	"github.com/Mido191020/bayan-v2/internal/grid"
 	"github.com/Mido191020/bayan-v2/internal/render"
 	"github.com/Mido191020/bayan-v2/internal/vt"
@@ -13,6 +15,7 @@ func RunChunked(input []byte, chunkSize int, a11y bool) []byte {
 
 // RunChunkedWithDir feeds input in chunks of chunkSize with an explicit paragraph direction.
 func RunChunkedWithDir(input []byte, chunkSize int, a11y bool, dir string) []byte {
+	input = bytes.ReplaceAll(input, []byte("\n"), []byte("\r\n"))
 	g := grid.New(80, 24)
 	p := vt.NewParser(g)
 	for i := 0; i < len(input); i += chunkSize {

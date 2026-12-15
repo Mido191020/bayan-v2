@@ -3,7 +3,7 @@ package a11y
 import "testing"
 
 func TestDetect(t *testing.T) {
-	st := Detect()
+	st := detectUncached()
 	_ = st.ScreenReader
 	_ = st.NoColor
 	_ = st.ForceColor
@@ -14,7 +14,7 @@ func TestDetect(t *testing.T) {
 func TestA11yEnvVars(t *testing.T) {
 	t.Setenv("BAYAN_A11Y", "1")
 	t.Setenv("NO_COLOR", "1")
-	st := Detect()
+	st := detectUncached()
 	if !st.ScreenReader {
 		t.Fatalf("expected ScreenReader=true when BAYAN_A11Y=1")
 	}
