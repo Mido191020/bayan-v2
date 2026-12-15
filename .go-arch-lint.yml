@@ -1,0 +1,114 @@
+version: 3
+workdir: .
+
+allow:
+  depOnAnyVendor: false
+
+exclude:
+  - "**/testdata/**"
+
+vendors:
+  x-sys:
+    in: golang.org/x/sys
+
+components:
+  ucd:
+    in: internal/ucd
+  bidi:
+    in: internal/bidi
+  shaper:
+    in: internal/shaper
+  width:
+    in: internal/width
+  grid:
+    in: internal/grid
+  security:
+    in: internal/security
+  isolate:
+    in: internal/isolate
+  vt:
+    in: internal/vt
+  render:
+    in: internal/render
+  pty:
+    in: internal/pty
+  conpty:
+    in: internal/conpty
+  a11y:
+    in: internal/a11y
+  engine:
+    in: internal/engine
+  parity:
+    in: internal/parity
+  cmd-bayan:
+    in: cmd/bayan-v2
+  cmd-gen-ucd:
+    in: cmd/gen-ucd
+
+deps:
+  ucd:
+    canUse: []
+  bidi:
+    mayDependOn:
+      - ucd
+  shaper:
+    mayDependOn:
+      - ucd
+  width:
+    mayDependOn:
+      - ucd
+  security:
+    mayDependOn:
+      - ucd
+  grid:
+    mayDependOn:
+      - width
+  isolate:
+    mayDependOn:
+      - width
+  vt:
+    mayDependOn:
+      - grid
+      - security
+      - width
+  render:
+    mayDependOn:
+      - bidi
+      - grid
+      - isolate
+      - security
+      - shaper
+      - width
+  pty:
+    canUse:
+      - x-sys
+  conpty:
+    mayDependOn:
+      - pty
+    canUse:
+      - x-sys
+  a11y:
+    canUse:
+      - x-sys
+  engine:
+    mayDependOn:
+      - a11y
+      - bidi
+      - conpty
+      - grid
+      - pty
+      - render
+      - shaper
+      - vt
+  parity:
+    mayDependOn:
+      - engine
+      - grid
+      - render
+      - vt
+  cmd-bayan:
+    mayDependOn:
+      - engine
+      - parity
+  cmd-gen-ucd:
+    canUse: []

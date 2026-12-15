@@ -1,0 +1,87 @@
+name: Bayan v2 CI
+
+on:
+  push:
+    branches:
+      - "feat/**"
+      - "fix/**"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@d35c59abb061a4a6b38e8c5600a4981c1545941c
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@1481404843c368bc19ca9406f87d6e0fc97bd843
+        with:
+          version: v2.1.6
+
+      - name: Run go-arch-lint
+        shell: bash
+        run: go run github.com/fe3dback/go-arch-lint@latest check
+
+      - name: Verify zero net/http imports and go mod tidy
+        shell: bash
+        run: |
+          go mod tidy -diff
+          if go list -deps ./... | grep -q '^net/http$'; then
+            echo "ERROR: net/http import detected"
+            exit 1
+          fi
+
+      - name: Verify deterministic codegen
+        shell: bash
+        run: |
+          go generate ./...
+          git diff --exit-code
+
+      - name: Run unit, UCD, race, shuffle, vet tests
+        shell: bash
+        run: |
+          go test -race -shuffle=on -vet=all -count=1 ./...
+
+      - name: Run synctest deterministic timer gates
+        shell: bash
+        run: |
+          GOEXPERIMENT=synctest go test -race -tags=goexperiment.synctest ./internal/vt ./internal/render
+
+      - name: Run zero-alloc and latency gates (no -race)
+        shell: bash
+        run: |
+          go test -run 'TestAllocs|TestLatency' -count=1 ./internal/bidi ./internal/shaper ./internal/render
+
+      - name: Run govulncheck
+        shell: bash
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Build 6 OS/arch targets + wasip1/wasm
+        shell: bash
+        run: |
+          GOOS=windows GOARCH=amd64 go build -trimpath ./cmd/bayan-v2
+          GOOS=windows GOARCH=arm64 go build -trimpath ./cmd/bayan-v2
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
+          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
+          GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
+          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
+          GOOS=wasip1 GOARCH=wasm go build ./internal/ucd ./internal/bidi ./internal/shaper ./internal/width

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\u0628\x1b[999999999b")

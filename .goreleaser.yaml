@@ -1,0 +1,73 @@
+version: 2
+
+project_name: bayan-v2
+
+env:
+  - CGO_ENABLED=0
+
+builds:
+  - id: bayan-unix
+    main: ./cmd/bayan-v2
+    binary: bayan-v2
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}}
+
+  - id: bayan-windows
+    main: ./cmd/bayan-v2
+    binary: bayan-v2
+    goos:
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    # C30: NEVER pass -s -w, UPX, or garble on Windows (Defender Wacatac!ml ban)
+    ldflags:
+      - -X main.version={{.Version}} -X main.commit={{.ShortCommit}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+sboms:
+  - artifacts: archive
+    cmd: syft
+
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    args:
+      - "sign-blob"
+      - "--yes"
+      - "--output-signature=${signature}"
+      - "--output-certificate=${certificate}"
+      - "${artifact}"
+
+checksum:
+  name_template: "checksums.txt"
+
+scoops:
+  - name: bayan-v2
+    homepage: https://github.com/Mido191020/bayan-v2
+    description: Clean-room BiDi and Perso-Arabic terminal proxy
+    license: MIT
+
+winget:
+  - name: bayan-v2
+    publisher: Mido191020
+    short_description: Clean-room BiDi and Perso-Arabic terminal proxy
+    license: MIT
