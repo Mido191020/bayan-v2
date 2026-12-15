@@ -30,14 +30,15 @@
 |---|---|---|---|
 | 1 | `git branch --show-current` is `feat/m0-architecture-and-infra` (NOT `main`); `Mido191020/bayan` untouched | **PASS** | `git branch --show-current` → `feat/m0-architecture-and-infra` |
 | 2 | Zero production engine `.go` files exist anywhere in `internal/` or `cmd/` | **PASS** | `Get-ChildItem -Recurse -Filter *.go` → `0` files |
-| 3 | All 14 packages have complete 8-field Component Design Cards with byte-offset struct tables & non-goals | **PASS** | [02_PACKAGE_DAG_AND_CONTRACTS.md](file:///C:/dev/bayan-v2/docs/architecture/02_PACKAGE_DAG_AND_CONTRACTS.md) |
-| 4 | Every ADR (`ADR-001`..`ADR-006`) includes a numeric Pugh Matrix (`-1`, `0`, `+1`) | **PASS** | `docs/adr/ADR-001.md` .. `ADR-006.md` |
-| 5 | Every quality claim in `01_SYSTEM_DESIGN.md` is an ATAM 6-Tuple with numeric budgets | **PASS** | `ATAM-1` .. `ATAM-9` in [01_SYSTEM_DESIGN.md](file:///C:/dev/bayan-v2/docs/architecture/01_SYSTEM_DESIGN.md) |
-| 6 | Every OS boundary (`ConPTY`, `Unix PTY`, `Clipboard`, `Screen Reader`, `Installer`) has a 6-column FMEA row | **PASS** | [03_CONCURRENCY_AND_LIFECYCLE.md](file:///C:/dev/bayan-v2/docs/architecture/03_CONCURRENCY_AND_LIFECYCLE.md) |
-| 7 | Every security threat in `04_SECURITY_AND_THREAT_MODEL.md` maps to `torture_100.json` and `.golangci.yml` | **PASS** | [04_SECURITY_AND_THREAT_MODEL.md](file:///C:/dev/bayan-v2/docs/architecture/04_SECURITY_AND_THREAT_MODEL.md) |
-| 8 | `.go-arch-lint.yml`, `.golangci.yml`, `.github/workflows/ci.yml`, `.goreleaser.yaml`, `testdata/torture_100.json` pass strict YAML/JSON validation | **PASS** | `yaml.safe_load` & `ConvertFrom-Json` exited `0` |
-| 9 | Zero raw RTL characters appear in `testdata/torture_100.json` or any config/fuzz file (`\uXXXX` escapes only) | **PASS** | Byte scan `> 127` → `0` occurrences |
-| 10 | `docs/architecture/REVIEW_CHECKLIST.md` is written and `git status` is clean | **PASS** | Committed on `feat/m0-architecture-and-infra` |
+| 3 | `docs/requirements/FUNCTIONAL_REQUIREMENTS.md` uses strict EARS syntax (`1 SHALL per ID`, dual tests for `WHILE`/`WHERE`) and includes an INCOSE RTM | **PASS** | `FR-01`..`FR-24` + RTM in [FUNCTIONAL_REQUIREMENTS.md](file:///C:/dev/bayan-v2/docs/requirements/FUNCTIONAL_REQUIREMENTS.md) |
+| 4 | `docs/requirements/NON_FUNCTIONAL_REQUIREMENTS.md` covers all 9 **ISO/IEC 25010:2023** characteristics (including **Safety**) with numeric pass/fail thresholds | **PASS** | All 9 characteristics in [NON_FUNCTIONAL_REQUIREMENTS.md](file:///C:/dev/bayan-v2/docs/requirements/NON_FUNCTIONAL_REQUIREMENTS.md) |
+| 5 | All 14 packages have complete 8-field Component Design Cards with byte-offset struct tables, `GHSA-w9q4-5jvv-mcv4`, `*[]byte` pooling, dense VT500 table, and non-goals | **PASS** | [02_PACKAGE_DAG_AND_CONTRACTS.md](file:///C:/dev/bayan-v2/docs/architecture/02_PACKAGE_DAG_AND_CONTRACTS.md) |
+| 6 | Every ADR (`ADR-001`..`ADR-006`) includes a numeric Pugh Matrix (`-1`, `0`, `+1`) | **PASS** | `docs/adr/ADR-001.md` .. `ADR-006.md` |
+| 7 | Every quality claim in `01_SYSTEM_DESIGN.md` is an ATAM 6-Tuple with numeric budgets + `ConHost/ConDrv.sys` IOCTL rationale | **PASS** | `ATAM-1`..`ATAM-9` + §2.1 in [01_SYSTEM_DESIGN.md](file:///C:/dev/bayan-v2/docs/architecture/01_SYSTEM_DESIGN.md) |
+| 8 | Every OS boundary has a 6-column FMEA row, and `03_CONCURRENCY_AND_LIFECYCLE.md` specifies the `net.Pipe`/channel-backed `Session` contract for `testing/synctest` | **PASS** | [03_CONCURRENCY_AND_LIFECYCLE.md](file:///C:/dev/bayan-v2/docs/architecture/03_CONCURRENCY_AND_LIFECYCLE.md) |
+| 9 | Every security threat in `04_SECURITY_AND_THREAT_MODEL.md` maps to `torture_100.json` and `.golangci.yml` | **PASS** | [04_SECURITY_AND_THREAT_MODEL.md](file:///C:/dev/bayan-v2/docs/architecture/04_SECURITY_AND_THREAT_MODEL.md) |
+| 10 | `.go-arch-lint.yml`, `.golangci.yml`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `.goreleaser.yaml`, and `testdata/torture_100.json` pass strict YAML/JSON syntax validation with `0` `@latest` and `0` raw RTL bytes | **PASS** | `yaml.safe_load`, C30 check, and byte scan `> 0x7F` exited `0` |
+| 11 | `docs/architecture/REVIEW_CHECKLIST.md` is written and `git status` is clean | **PASS** | Committed on `feat/m0-architecture-and-infra` |
 
 ---
 

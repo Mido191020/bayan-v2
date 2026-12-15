@@ -21,6 +21,7 @@ builds:
       - arm64
     flags:
       - -trimpath
+      - -pgo=auto
     ldflags:
       - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}}
 
@@ -34,6 +35,7 @@ builds:
       - arm64
     flags:
       - -trimpath
+      - -pgo=auto
     # C30: NEVER pass -s -w, UPX, or garble on Windows (Defender Wacatac!ml ban)
     ldflags:
       - -X main.version={{.Version}} -X main.commit={{.ShortCommit}}

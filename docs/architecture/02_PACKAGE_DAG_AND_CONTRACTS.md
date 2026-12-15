@@ -20,7 +20,7 @@
 
 ## 2. `Cell <= 24 B` Pointer-First Byte-Offset Proof (`amd64` / `arm64`)
 
-Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's GC bitmap (`ptrdata = 16`) stops scanning after byte 15, eliminating 33% of struct GC scan work:
+Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's GC bitmap (`ptrdata = 16`) stops scanning after byte 15, eliminating 33% of struct GC scan work. `unique.Handle[T]` occupies `8 B` (a runtime weak-pointer handle) and yields `~0.45 ns` style/hyperlink equality comparisons:
 
 | Offset | Field | Type | Bytes | Alignment | Padding | GC Pointer? |
 |---|---|---|---|---|---|---|
@@ -181,6 +181,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
      func (r *ScrollbackRing) Push(line ScrollbackLine)
      ```
    - Pre/Post: Overwriting half of a `CellWideLead`/`CellWideSpacer` pair clears the orphan; `ScrollbackRing.CurBytes <= 64 MiB`.
+   - Evicted-Cursor-State Isolation (`GHSA-w9q4-5jvv-mcv4`): Saved/active cursor coordinates and wrap-pending flags MUST be clamped/reset whenever the referenced scrollback row is evicted from `ScrollbackRing`, preventing stale-row dereference or cross-screen cursor corruption.
 3. **Memory Layout & Allocation Budget**
    - `Cell`: `24 B` pointer-first (`Style` 0..7, `Link` 8..15, `Logical` 16..19, `MarkIdx` 20..21, `Width` 22, `Flags` 23, `0 B` padding).
    - `ScrollbackRing`: `Lines` cap `10,000`, per-line cap `16,384` cells / `64 KiB`, total `<= 64 MiB`.
@@ -191,6 +192,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
    - `PutCell` → check `PendingWrap` (`xenl`) → clear orphan wide cell if needed → write `Cell` → set `DirtyRows` bit → advance `CurCol` or set `PendingWrap`.
 6. **Failure Mode & Effects Analysis (FMEA)**
    - `Scrollback OOM | 100 MB flood of long lines | >64 MiB RAM | ByteBudget check | Evict oldest ring lines | TestScrollbackByteBudget`
+   - `Evicted cursor state (GHSA-w9q4-5jvv-mcv4) | Saved cursor references evicted scrollback row | Stale pointer / wrong cursor restore | Ring eviction hook | Clamp/reset saved cursor on eviction | TestGridEvictedCursorIsolation`
 7. **ATAM Quality Scenario & External Oracle**
    - ATAM: `(VT, 100 MB flood, internal/grid, 10k-row ring, evicts oldest lines, ScrollbackRing <= 64 MiB)`
    - Ground-Truth Oracle: `V5` (`pendingWrap`, `BCE`, orphan wide clear) + `torture_100.json`.
@@ -280,7 +282,8 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
    - Allowed Imports: `time`, `unicode/utf8`, `unique`, `internal/grid`, `internal/security`, `internal/width`.
    - Forbidden Imports: `regexp`, `bufio`, `internal/conpty`, `internal/pty`, `net/http`, `fmt`, `unsafe`.
 5. **State Machine / Data Flow**
-   - 14 states (`StateGround` .. `StateSOSPMAPC`); `b < 0x80` direct ASCII/C0/ESC; `b >= 0x80` 4-byte `utf8Buf` carryover; `CAN`/`SUB` → `StateGround`.
+   - Dense VT500 transition table (`table[state<<8 | byte] = (action<<4) | nextState`) across 14 states (`StateGround` .. `StateSOSPMAPC`); `b < 0x80` direct ASCII/C0/ESC; `b >= 0x80` 4-byte `utf8Buf` carryover decoded **before** control dispatch; `CAN`/`SUB` → `StateGround`.
+   - Bulk-chunk `DCS`/`APC`/`OSC 1337` streaming (Rio/Ghostty discipline) scans contiguous non-`ESC`/non-`CAN`/non-`SUB` spans in bulk and is pinned to per-byte differential tests (`TestVTBulkVsPerByteParity`).
 6. **Failure Mode & Effects Analysis (FMEA)**
    - `Unterminated DEC 2026 | Child hangs/exits inside 2026h | Frozen screen | 1 s syncTmr + resize reset | Force SyncActive=false & flush | TestSyncWatchdog (synctest)`
 7. **ATAM Quality Scenario & External Oracle**
@@ -304,7 +307,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
      ```
    - Pre/Post: `outBuf` pre-allocated `64 KiB`, capped at `256 KiB`; `80×24` mixed frame `< 2 ms`.
 3. **Memory Layout & Allocation Budget**
-   - `Emitter`: owns `bidi.Scratch`, `isolate.Isolator`, `styledBuf`, `rawRunes`, `isoRunes`, `shapedBuf`, `clusterStart`, `outBuf` exclusively on `G2` (zero mutexes).
+   - `Emitter`: owns `bidi.Scratch`, `isolate.Isolator`, `styledBuf`, `rawRunes`, `isoRunes`, `shapedBuf`, `clusterStart`, `outBuf` exclusively on `G2` (zero mutexes). Any pooled scratch buffer in `sync.Pool` MUST store `*[]byte` pointers (never `[]byte` values, which box a `24 B` slice header on every `Put`).
    - Hot-Path Budget: `0 allocs/op` steady state; `80×24` mixed frame `< 2 ms`.
 4. **Dependency DAG Rules (`.go-arch-lint.yml`)**
    - Allowed Imports: `sync/atomic`, `time`, `unique`, `math/bits`, `internal/bidi`, `internal/grid`, `internal/isolate`, `internal/security`, `internal/shaper`, `internal/width`.

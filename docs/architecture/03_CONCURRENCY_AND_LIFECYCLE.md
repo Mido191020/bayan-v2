@@ -42,6 +42,13 @@ sequenceDiagram
 2. **G2 (Output Pipeline):** Owns `vt.Parser`, `grid.Screen`, `render.Emitter`, `bidi.Scratch`, `isolate.Isolator`, and `syncTmr`/`coalesceTmr` exclusively (**zero mutexes**). Reads `32 KiB` chunks directly via `Session.Read` (never `bufio.Scanner`, never `io.Pipe`). Discards any `sync.Pool` buffer `> 64 KiB`.
 3. **G3 (Resize & Signal Coordinator):** Owns `Session.Wait`, `20 ms` resize debounce, `SetConsoleCtrlHandler` / `SIGWINCH` / `SIGTSTP` / `SIGCONT` / `SIGHUP` / `SIGTERM`, and `context.WithCancelCause` + `context.AfterFunc` cancellation.
 
+### 1.1 `testing/synctest` Deterministic Testability Contract
+
+Because real OS PTY handles, ConPTY pipes, and `os.File` descriptors are **not** durably blocking inside Go `testing/synctest` bubbles:
+1. **Injected `Session` Port:** `internal/vt`, `internal/render`, and `internal/engine` MUST depend on an abstract `Session` (`io.ReadWriteCloser` + `Resize`/`Wait`) rather than concrete `*os.File` / `HPCON` handles, so deterministic tests inject `net.Pipe()` or channel-backed `Session` implementations that are durably blocking inside the bubble.
+2. **Wait Barrier Rule:** Every `synctest` test advancing fake time via `time.Sleep(...)` MUST call `synctest.Wait()` immediately afterward before asserting state transitions (e.g., `1 s` `DEC 2026` watchdog, `8–16 ms` frame coalescing, `20 ms` resize debounce, `5 s` ConPTY teardown watchdog).
+3. **Go Toolchain Entry-Point:** Go `1.24` uses `synctest.Run(func() { ... })` under `GOEXPERIMENT=synctest -tags goexperiment.synctest`; Go `1.25+` promotes this to `synctest.Test(t, func(t *testing.T) { ... })`.
+
 ---
 
 ## 2. State Machines as Data

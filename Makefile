@@ -1,4 +1,4 @@
-.PHONY: verify arch-lint lint bench fuzz codegen build-matrix
+.PHONY: verify arch-lint lint bench pgo-profile fuzz codegen build-matrix
 
 verify: arch-lint lint
 	go test -race -shuffle=on -vet=all -count=1 ./...
@@ -12,6 +12,9 @@ lint:
 
 bench:
 	go test -run=^$$ -bench=. -benchmem -count=10 ./internal/bidi ./internal/shaper ./internal/render
+
+pgo-profile:
+	go test -run=^$$ -bench=. -cpuprofile=cmd/bayan-v2/default.pgo ./internal/bidi ./internal/shaper ./internal/render
 
 # testdata/fuzz/ is the canonical seed mirror; M2-M6 packages sync seeds into <pkg>/testdata/fuzz/<FuzzName>/
 fuzz:

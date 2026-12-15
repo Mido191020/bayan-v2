@@ -113,6 +113,13 @@ flowchart LR
    - If `A11yLogical == true`, emit `Cell.Logical` verbatim (`0` Presentation Forms).
    - Otherwise: `SanitizeLine` → `SplitBarriers` / `PreIsolate` → `ShapeLogical` (before BiDi & SGR split) → `WrapLogical` → `ResolveParagraph` (`X1–I2`) → `ReorderVisualLine` (`L1–L4`) → SGR/OSC-8 diff emit.
 
+### 2.1 Windows `ConHost` / `ConDrv.sys` IOCTL Redraw-Storm Rationale
+
+On Windows, every `WriteFile` / `WriteConsoleW` call to a ConPTY/console handle crosses the user-kernel boundary via `ConDrv.sys` IOCTL packets into `conhost.exe` (and subsequently DirectWrite/AtlasEngine in Windows Terminal). Emitting unbuffered per-glyph or per-row writes during streaming AI CLI output (`100+` tokens/s) or `DEC 2026` frames triggers a `ConDrv.sys` IOCTL redraw storm:
+- Kernel-user context-switch overhead dominates CPU time and saturates `conhost.exe`'s message queue.
+- Partial mid-word or mid-line updates cause visible RTL flicker and cursor-position tearing.
+- Therefore, `G2` MUST coalesce dirty rows over an `8–16 ms` window (`4–10 ms` patient prompt flush, `C19`) and flush the entire frame diff in **one** contiguous `outBuf` `writeFull` call (`<= 256 KiB`), cutting `ConDrv.sys` IOCTLs by `10x–100x` while preserving `p99 < 16 ms` responsiveness.
+
 ---
 
 ## 3. SEI ATAM 6-Tuple Quality Scenarios
