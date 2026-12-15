@@ -3,8 +3,10 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"sync"
 	"sync/atomic"
 
@@ -53,6 +55,20 @@ func New() *DefaultEngine {
 // Run executes the 3-goroutine supervision loop, honoring BAYAN_ACTIVE=1 and TERM=dumb bypasses.
 func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 	if os.Getenv("BAYAN_ACTIVE") == "1" || os.Getenv("TERM") == "dumb" {
+		if len(cfg.Args) == 0 {
+			return 0, nil
+		}
+		c := exec.CommandContext(ctx, cfg.Args[0], cfg.Args[1:]...)
+		c.Stdin = cfg.Stdin
+		c.Stdout = cfg.Stdout
+		c.Stderr = os.Stderr
+		if err := c.Run(); err != nil {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				return ee.ExitCode(), nil
+			}
+			return 1, err
+		}
 		return 0, nil
 	}
 	cols, rows := pty.ClampSize(uint16(cfg.Cols), uint16(cfg.Rows))
@@ -86,13 +102,14 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 	g := grid.New(int(cols), int(rows))
 	parser := vt.NewParser(g)
 	rnd := &render.Renderer{A11yMode: e.cfg.Load().A11yMode}
+	if dir := os.Getenv("BAYAN_DIR"); dir != "" {
+		rnd.SetDir(dir)
+	}
 
 	var wg sync.WaitGroup
-	// G1: stdin -> session
+	// G1: stdin -> session (detached from wg so blocking Stdin.Read never deadlocks child exit)
 	if cfg.Stdin != nil {
-		wg.Add(1)
 		go func() {
-			defer wg.Done()
 			buf := make([]byte, 4096)
 			for {
 				n, err := cfg.Stdin.Read(buf)
@@ -112,13 +129,29 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 		defer wg.Done()
 		buf := make([]byte, 4096)
 		var outBuf []byte
+		prevSync := false
 		for {
 			n, err := sess.Read(buf)
 			if n > 0 {
+				wasAlt := g.AltActive
 				parser.Feed(buf[:n])
+				if parser.SyncMode != prevSync {
+					if parser.SyncMode {
+						rnd.BeginSyncUpdate()
+					} else {
+						rnd.EndSyncUpdate()
+					}
+					prevSync = parser.SyncMode
+				}
 				if cfg.Stdout != nil {
-					outBuf = rnd.RenderGrid(g, outBuf)
-					_, _ = cfg.Stdout.Write(outBuf)
+					if g.AltActive && wasAlt {
+						_, _ = cfg.Stdout.Write(buf[:n])
+					} else {
+						outBuf = rnd.RenderANSI(g, outBuf)
+						if len(outBuf) > 0 {
+							_, _ = cfg.Stdout.Write(outBuf)
+						}
+					}
 				}
 			}
 			if err != nil {

@@ -186,20 +186,32 @@ func (g *Grid) ScrollUp(n int) {
 		if !g.AltActive && top == 0 {
 			rowCopy := make([]Cell, g.Cols)
 			copy(rowCopy, g.Cells[0:g.Cols])
-			if len(g.Scrollback) >= g.MaxScroll {
-				copy(g.Scrollback, g.Scrollback[1:])
-				g.Scrollback[len(g.Scrollback)-1] = rowCopy
-			} else {
-				g.Scrollback = append(g.Scrollback, rowCopy)
+			const cellSize = 24
+			maxCells := MaxScrollbackLineBytes / cellSize
+			if len(rowCopy) > maxCells {
+				rowCopy = rowCopy[:maxCells]
 			}
+			rowBytes := len(rowCopy) * cellSize
+			for len(g.Scrollback) > 0 && (len(g.Scrollback) >= g.MaxScroll || g.ScrollbackBytes+rowBytes > MaxScrollbackBytes) {
+				g.ScrollbackBytes -= len(g.Scrollback[0]) * cellSize
+				if g.ScrollbackBytes < 0 {
+					g.ScrollbackBytes = 0
+				}
+				copy(g.Scrollback, g.Scrollback[1:])
+				g.Scrollback = g.Scrollback[:len(g.Scrollback)-1]
+			}
+			g.Scrollback = append(g.Scrollback, rowCopy)
+			g.ScrollbackBytes += rowBytes
 		}
 		for r := top; r < bot; r++ {
 			copy(g.Cells[r*g.Cols:(r+1)*g.Cols], g.Cells[(r+1)*g.Cols:(r+2)*g.Cols])
+			g.MarkDirty(r)
 		}
 		clearRow := g.Cells[bot*g.Cols : (bot+1)*g.Cols]
 		for i := range clearRow {
 			clearRow[i] = Cell{}
 		}
+		g.MarkDirty(bot)
 	}
 	// GHSA-w9q4-5jvv-mcv4: clamp cursor
 	if g.CursorY < 0 {
@@ -232,6 +244,9 @@ func (g *Grid) EnterAltScreen() {
 	g.CursorY = 0
 	g.PendingWrap = false
 	g.AltActive = true
+	for r := 0; r < g.Rows; r++ {
+		g.MarkDirty(r)
+	}
 }
 
 // ExitAltScreen restores the primary screen buffer (DECRST 1049).
@@ -247,6 +262,130 @@ func (g *Grid) ExitAltScreen() {
 	g.CursorY = g.SavedY
 	g.PendingWrap = false
 	g.AltActive = false
+	for r := 0; r < g.Rows; r++ {
+		g.MarkDirty(r)
+	}
+}
+
+// Resize resizes the grid to (cols, rows), preserving overlapping content.
+func (g *Grid) Resize(cols, rows int) {
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	newCells := make([]Cell, cols*rows)
+	copyRows := g.Rows
+	if rows < copyRows {
+		copyRows = rows
+	}
+	copyCols := g.Cols
+	if cols < copyCols {
+		copyCols = cols
+	}
+	for r := 0; r < copyRows; r++ {
+		copy(newCells[r*cols:r*cols+copyCols], g.Cells[r*g.Cols:r*g.Cols+copyCols])
+	}
+	g.Cells = newCells
+	g.Cols = cols
+	g.Rows = rows
+	g.TopMargin = 0
+	g.BotMargin = rows - 1
+	g.LeftMargin = 0
+	g.RightMargin = cols - 1
+	g.DirtyRows = make([]uint64, (rows+63)/64)
+	for r := 0; r < rows; r++ {
+		g.MarkDirty(r)
+	}
+	if g.CursorX >= cols {
+		g.CursorX = cols - 1
+	}
+	if g.CursorY >= rows {
+		g.CursorY = rows - 1
+	}
+	g.PendingWrap = false
+}
+
+// EraseInDisplay implements CSI J (ED).
+func (g *Grid) EraseInDisplay(mode int) {
+	switch mode {
+	case 0:
+		g.EraseInLine(0)
+		for r := g.CursorY + 1; r < g.Rows; r++ {
+			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
+			for i := range row {
+				row[i] = Cell{}
+			}
+			g.MarkDirty(r)
+		}
+	case 1:
+		for r := 0; r < g.CursorY; r++ {
+			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
+			for i := range row {
+				row[i] = Cell{}
+			}
+			g.MarkDirty(r)
+		}
+		g.EraseInLine(1)
+	case 2, 3:
+		for i := range g.Cells {
+			g.Cells[i] = Cell{}
+		}
+		for r := 0; r < g.Rows; r++ {
+			g.MarkDirty(r)
+		}
+		if mode == 3 {
+			g.Scrollback = g.Scrollback[:0]
+			g.ScrollbackBytes = 0
+		}
+	}
+}
+
+// EraseInLine implements CSI K (EL).
+func (g *Grid) EraseInLine(mode int) {
+	if g.CursorY < 0 || g.CursorY >= g.Rows {
+		return
+	}
+	row := g.Cells[g.CursorY*g.Cols : (g.CursorY+1)*g.Cols]
+	switch mode {
+	case 0:
+		for x := g.CursorX; x < g.Cols; x++ {
+			row[x] = Cell{}
+		}
+	case 1:
+		for x := 0; x <= g.CursorX && x < g.Cols; x++ {
+			row[x] = Cell{}
+		}
+	case 2:
+		for x := range row {
+			row[x] = Cell{}
+		}
+	}
+	g.MarkDirty(g.CursorY)
+}
+
+// Reset resets the grid to its initial empty state (RIS).
+func (g *Grid) Reset() {
+	g.AltActive = false
+	g.AltCells = nil
+	for i := range g.Cells {
+		g.Cells[i] = Cell{}
+	}
+	g.CursorX = 0
+	g.CursorY = 0
+	g.SavedX = 0
+	g.SavedY = 0
+	g.PendingWrap = false
+	g.TopMargin = 0
+	g.BotMargin = g.Rows - 1
+	g.LeftMargin = 0
+	g.RightMargin = g.Cols - 1
+	g.Scrollback = g.Scrollback[:0]
+	g.ScrollbackBytes = 0
+	for r := 0; r < g.Rows; r++ {
+		g.MarkDirty(r)
+	}
 }
 
 // RowRunes extracts the non-empty runes of row y into dst.

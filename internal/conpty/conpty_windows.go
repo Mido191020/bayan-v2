@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -54,6 +55,7 @@ type conptySession struct {
 	job       windows.Handle
 	mu        sync.Mutex
 	closed    bool
+	done      chan struct{}
 }
 
 // Start launches cfg.Command attached to a Windows ConPTY pseudo-console.
@@ -148,20 +150,54 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 		return nil, fmt.Errorf("conpty: CreateProcess: %w", err)
 	}
 
-	job, jobErr := windows.CreateJobObject(nil, nil)
-	if jobErr == nil {
-		var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
-		info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-		_, _ = windows.SetInformationJobObject(
-			job,
-			windows.JobObjectExtendedLimitInformation,
-			uintptr(unsafe.Pointer(&info)),
-			uint32(unsafe.Sizeof(info)),
-		)
-		_ = windows.AssignProcessToJobObject(job, pi.Process)
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		_ = windows.TerminateProcess(pi.Process, 1)
+		_ = windows.CloseHandle(pi.Thread)
+		_ = windows.CloseHandle(pi.Process)
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("conpty: CreateJobObject: %w", err)
+	}
+	var info windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(
+		job,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	); err != nil {
+		_ = windows.CloseHandle(job)
+		_ = windows.TerminateProcess(pi.Process, 1)
+		_ = windows.CloseHandle(pi.Thread)
+		_ = windows.CloseHandle(pi.Process)
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("conpty: SetInformationJobObject: %w", err)
+	}
+	if err := windows.AssignProcessToJobObject(job, pi.Process); err != nil {
+		_ = windows.CloseHandle(job)
+		_ = windows.TerminateProcess(pi.Process, 1)
+		_ = windows.CloseHandle(pi.Thread)
+		_ = windows.CloseHandle(pi.Process)
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("conpty: AssignProcessToJobObject: %w", err)
 	}
 
-	_, _ = windows.ResumeThread(pi.Thread)
+	if _, err := windows.ResumeThread(pi.Thread); err != nil {
+		_ = windows.CloseHandle(job)
+		_ = windows.TerminateProcess(pi.Process, 1)
+		_ = windows.CloseHandle(pi.Thread)
+		_ = windows.CloseHandle(pi.Process)
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("conpty: ResumeThread: %w", err)
+	}
 
 	sess := &conptySession{
 		hpc:     hpc,
@@ -170,12 +206,16 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 		proc:    pi.Process,
 		thread:  pi.Thread,
 		job:     job,
+		done:    make(chan struct{}),
 	}
 
 	if ctx != nil {
 		go func() {
-			<-ctx.Done()
-			_ = sess.Close()
+			select {
+			case <-ctx.Done():
+				_ = sess.Close()
+			case <-sess.done:
+			}
 		}()
 	}
 
@@ -209,9 +249,6 @@ func (s *conptySession) Wait() (int, error) {
 	if err := windows.GetExitCodeProcess(s.proc, &code); err != nil {
 		return 1, err
 	}
-	if code == stillActive {
-		return 0, nil
-	}
 	return int(code), nil
 }
 
@@ -222,17 +259,25 @@ func (s *conptySession) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.done != nil {
+		close(s.done)
+	}
 	s.mu.Unlock()
 
 	// 4-step teardown:
-	// 1. CancelIoEx on output pipe + close input pipe
-	_ = windows.CancelIoEx(windows.Handle(s.outRead.Fd()), nil)
+	// 1. Start concurrent drain of outRead BEFORE ClosePseudoConsole to prevent pipe-buffer deadlock.
+	drainDone := make(chan struct{})
+	go func() {
+		defer close(drainDone)
+		_, _ = io.Copy(io.Discard, s.outRead)
+	}()
 	_ = s.inWrite.Close()
-	// 2. ClosePseudoConsole
+	// 2. ClosePseudoConsole (closes its write end of outRead, unblocking drainDone)
 	if s.hpc != 0 {
 		_, _, _ = procClosePseudoConsole.Call(uintptr(s.hpc))
 		s.hpc = 0
 	}
+	<-drainDone
 	// 3. Wait up to 5s for process, then terminate via job/process handle
 	ev, _ := windows.WaitForSingleObject(s.proc, uint32((5*time.Second)/time.Millisecond))
 	if ev == uint32(windows.WAIT_TIMEOUT) {

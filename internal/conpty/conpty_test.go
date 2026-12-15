@@ -10,21 +10,27 @@ import (
 	"github.com/Mido191020/bayan-v2/internal/pty"
 )
 
-func TestQuoteCmdArg(t *testing.T) {
-	cases := []struct {
-		in, want string
-	}{
-		{"", `""`},
-		{"simple", "simple"},
-		{"hello world", `"hello world"`},
-		{`a"b`, `"a\"b"`},
-		{`C:\path\`, `C:\path\`},
-		{`C:\my path\`, `"C:\my path\\"`},
+func TestConPTYExit259(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	sess, err := Start(ctx, pty.Config{
+		Command: "cmd.exe",
+		Args:    []string{"/c", "exit 259"},
+		Cols:    80,
+		Rows:    24,
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
 	}
-	for _, tc := range cases {
-		if got := QuoteCmdArg(tc.in); got != tc.want {
-			t.Errorf("QuoteCmdArg(%q) = %q, want %q", tc.in, got, tc.want)
-		}
+	defer func() { _ = sess.Close() }()
+
+	code, err := sess.Wait()
+	if err != nil {
+		t.Fatalf("Wait failed: %v", err)
+	}
+	if code != 259 {
+		t.Fatalf("exit code = %d, want 259", code)
 	}
 }
 

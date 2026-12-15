@@ -1,9 +1,11 @@
 package vt
 
 import (
+	"strings"
 	"unicode/utf8"
 
 	"github.com/Mido191020/bayan-v2/internal/grid"
+	"github.com/Mido191020/bayan-v2/internal/security"
 	"github.com/Mido191020/bayan-v2/internal/width"
 	"unique"
 )
@@ -21,6 +23,12 @@ const (
 	stateCharsetG0  = 6
 	stateAPCString  = 7
 	stateDCSEscape  = 8
+	stateOSCEscape  = 9
+	stateAPCEscape  = 10
+	statePMString   = 11
+	statePMEscape   = 12
+	stateSOSString  = 13
+	stateSOSEscape  = 14
 )
 
 // Parser is a chunk-invariant Paul Williams VT500 state machine.
@@ -31,20 +39,22 @@ type Parser struct {
 	utf8Buf    [4]byte
 	utf8Len    uint8
 	utf8Need   uint8
-	params     [MaxCSIParams]int
-	paramCount int
-	curParam   int
-	hasParam   bool
-	oscBuf     []byte
-	SyncMode   bool // DEC 2026 synchronized output
-	G0Box      bool // G0 DEC Special Graphics
-	curStyle     unique.Handle[grid.Style]
-	curLink      unique.Handle[grid.Hyperlink]
-	lastRune     rune
-	ScrollTop    int
+	params      [MaxCSIParams]int
+	paramCount  int
+	curParam    int
+	hasParam    bool
+	privateMode bool
+	declrmm     bool
+	oscBuf      []byte
+	SyncMode    bool // DEC 2026 synchronized output
+	G0Box       bool // G0 DEC Special Graphics
+	curStyle    unique.Handle[grid.Style]
+	curLink     unique.Handle[grid.Hyperlink]
+	lastRune    rune
+	ScrollTop   int
 	ScrollBottom int
-	MarginLeft   int
-	MarginRight  int
+	MarginLeft  int
+	MarginRight int
 }
 
 // NewParser creates a Parser attached to g.
@@ -108,7 +118,6 @@ func (p *Parser) feedByte(b byte) {
 		case b == 0x1B: // ESC
 			p.state = stateEscape
 		case b == '\n':
-			p.Grid.CarriageReturn()
 			p.Grid.NewLine()
 		case b == '\r':
 			p.Grid.CarriageReturn()
@@ -140,6 +149,7 @@ func (p *Parser) feedByte(b byte) {
 			p.paramCount = 0
 			p.curParam = 0
 			p.hasParam = false
+			p.privateMode = false
 		case ']':
 			p.state = stateOSCString
 			p.oscBuf = p.oscBuf[:0]
@@ -151,6 +161,29 @@ func (p *Parser) feedByte(b byte) {
 		case '_':
 			p.state = stateAPCString
 			p.oscBuf = p.oscBuf[:0]
+		case '^':
+			p.state = statePMString
+			p.oscBuf = p.oscBuf[:0]
+		case 'X':
+			p.state = stateSOSString
+			p.oscBuf = p.oscBuf[:0]
+		case '7':
+			p.Grid.SavedX = p.Grid.CursorX
+			p.Grid.SavedY = p.Grid.CursorY
+			p.state = stateGround
+		case '8':
+			p.Grid.CursorX = p.Grid.SavedX
+			p.Grid.CursorY = p.Grid.SavedY
+			p.Grid.PendingWrap = false
+			p.state = stateGround
+		case 'c':
+			p.Grid.Reset()
+			p.curStyle = unique.Make(grid.Style{})
+			p.curLink = unique.Make(grid.Hyperlink{})
+			p.G0Box = false
+			p.SyncMode = false
+			p.declrmm = false
+			p.state = stateGround
 		default:
 			p.state = stateGround
 		}
@@ -174,6 +207,7 @@ func (p *Parser) feedByte(b byte) {
 			p.hasParam = false
 		case b == '?':
 			p.state = stateCSIParam
+			p.privateMode = true
 		case b >= 0x40 && b <= 0x7E:
 			if p.hasParam && p.paramCount < MaxCSIParams {
 				p.params[p.paramCount] = p.curParam
@@ -191,36 +225,117 @@ func (p *Parser) feedByte(b byte) {
 		}
 		p.state = stateGround
 
-	case stateOSCString, stateDCSString, stateAPCString:
+	case stateOSCString, stateDCSString, stateAPCString, statePMString, stateSOSString:
 		if b == 0x07 { // BEL
+			if p.state == stateOSCString {
+				p.dispatchOSC()
+			}
 			p.state = stateGround
 			p.oscBuf = p.oscBuf[:0]
 			return
 		}
 		if b == 0x1B {
-			if p.state == stateDCSString {
+			switch p.state {
+			case stateOSCString:
+				p.state = stateOSCEscape
+			case stateDCSString:
 				p.state = stateDCSEscape
-			} else {
-				p.state = stateEscape
+			case stateAPCString:
+				p.state = stateAPCEscape
+			case statePMString:
+				p.state = statePMEscape
+			case stateSOSString:
+				p.state = stateSOSEscape
 			}
-			p.oscBuf = p.oscBuf[:0]
 			return
 		}
 		if len(p.oscBuf) < MaxStringBytes {
 			p.oscBuf = append(p.oscBuf, b)
 		}
 
+	case stateOSCEscape:
+		if b == '\\' {
+			p.dispatchOSC()
+			p.state = stateGround
+			p.oscBuf = p.oscBuf[:0]
+		} else {
+			p.state = stateOSCString
+		}
+
 	case stateDCSEscape:
 		if b == '\\' {
 			p.state = stateGround
+			p.oscBuf = p.oscBuf[:0]
 		} else {
 			p.state = stateDCSString
+		}
+
+	case stateAPCEscape:
+		if b == '\\' {
+			p.state = stateGround
+			p.oscBuf = p.oscBuf[:0]
+		} else {
+			p.state = stateAPCString
+		}
+
+	case statePMEscape:
+		if b == '\\' {
+			p.state = stateGround
+			p.oscBuf = p.oscBuf[:0]
+		} else {
+			p.state = statePMString
+		}
+
+	case stateSOSEscape:
+		if b == '\\' {
+			p.state = stateGround
+			p.oscBuf = p.oscBuf[:0]
+		} else {
+			p.state = stateSOSString
+		}
+	}
+}
+
+func (p *Parser) dispatchOSC() {
+	if len(p.oscBuf) == 0 {
+		return
+	}
+	s := string(p.oscBuf)
+	if strings.HasPrefix(s, "8;") {
+		rest := s[2:]
+		sep := strings.IndexByte(rest, ';')
+		if sep < 0 {
+			return
+		}
+		params := rest[:sep]
+		uri := rest[sep+1:]
+		if uri == "" {
+			p.curLink = unique.Make(grid.Hyperlink{})
+			return
+		}
+		if !security.ValidateOSC8URI(uri) {
+			return
+		}
+		var id string
+		for _, kv := range strings.Split(params, ":") {
+			if strings.HasPrefix(kv, "id=") {
+				id = kv[3:]
+				break
+			}
+		}
+		p.curLink = unique.Make(grid.Hyperlink{URI: uri, ID: id})
+		return
+	}
+	if strings.HasPrefix(s, "52;") {
+		// Drop OSC 52 clipboard queries ("52;...;?")
+		if strings.HasSuffix(s, ";?") {
+			return
 		}
 	}
 }
 
 func (p *Parser) handleRune(r rune) {
-	if p.state == stateOSCString || p.state == stateDCSString {
+	if p.state != stateGround {
 		return
 	}
 	p.lastRune = r
@@ -233,19 +348,89 @@ func (p *Parser) dispatchCSI(final byte) {
 	if p.paramCount > 0 {
 		p0 = p.params[0]
 	}
+	n := p0
+	if n <= 0 {
+		n = 1
+	}
 	switch final {
 	case 'h':
-		if p0 == 1049 {
-			p.Grid.EnterAltScreen()
-		} else if p0 == 2026 {
-			p.SyncMode = true
+		if p.privateMode {
+			for i := 0; i < p.paramCount; i++ {
+				switch p.params[i] {
+				case 47, 1047, 1049:
+					p.Grid.EnterAltScreen()
+				case 2026:
+					p.SyncMode = true
+				case 69:
+					p.declrmm = true
+				}
+			}
 		}
 	case 'l':
-		if p0 == 1049 {
-			p.Grid.ExitAltScreen()
-		} else if p0 == 2026 {
-			p.SyncMode = false
+		if p.privateMode {
+			for i := 0; i < p.paramCount; i++ {
+				switch p.params[i] {
+				case 47, 1047, 1049:
+					p.Grid.ExitAltScreen()
+				case 2026:
+					p.SyncMode = false
+				case 69:
+					p.declrmm = false
+				}
+			}
 		}
+	case 'A': // CUU
+		p.Grid.CursorY -= n
+		if p.Grid.CursorY < 0 {
+			p.Grid.CursorY = 0
+		}
+		p.Grid.PendingWrap = false
+	case 'B': // CUD
+		p.Grid.CursorY += n
+		if p.Grid.CursorY >= p.Grid.Rows {
+			p.Grid.CursorY = p.Grid.Rows - 1
+		}
+		p.Grid.PendingWrap = false
+	case 'C': // CUF
+		p.Grid.CursorX += n
+		if p.Grid.CursorX >= p.Grid.Cols {
+			p.Grid.CursorX = p.Grid.Cols - 1
+		}
+		p.Grid.PendingWrap = false
+	case 'D': // CUB
+		p.Grid.CursorX -= n
+		if p.Grid.CursorX < 0 {
+			p.Grid.CursorX = 0
+		}
+		p.Grid.PendingWrap = false
+	case 'E': // CNL
+		p.Grid.CursorY += n
+		if p.Grid.CursorY >= p.Grid.Rows {
+			p.Grid.CursorY = p.Grid.Rows - 1
+		}
+		p.Grid.CursorX = 0
+		p.Grid.PendingWrap = false
+	case 'F': // CPL
+		p.Grid.CursorY -= n
+		if p.Grid.CursorY < 0 {
+			p.Grid.CursorY = 0
+		}
+		p.Grid.CursorX = 0
+		p.Grid.PendingWrap = false
+	case 'G': // CHA
+		col := n - 1
+		if col >= p.Grid.Cols {
+			col = p.Grid.Cols - 1
+		}
+		p.Grid.CursorX = col
+		p.Grid.PendingWrap = false
+	case 'd': // VPA
+		row := n - 1
+		if row >= p.Grid.Rows {
+			row = p.Grid.Rows - 1
+		}
+		p.Grid.CursorY = row
+		p.Grid.PendingWrap = false
 	case 'H', 'f':
 		row, col := 1, 1
 		if p.paramCount >= 1 && p.params[0] > 0 {
@@ -263,18 +448,20 @@ func (p *Parser) dispatchCSI(final byte) {
 		p.Grid.CursorY = row - 1
 		p.Grid.CursorX = col - 1
 		p.Grid.PendingWrap = false
+	case 'J': // ED
+		p.Grid.EraseInDisplay(p0)
+	case 'K': // EL
+		p.Grid.EraseInLine(p0)
+	case 'S': // SU
+		p.Grid.ScrollUp(n)
 	case 't':
 		// CSI 21 t (title query) dropped for security
 		return
 	case 'm':
-		// SGR (Select Graphic Rendition)
-		return
+		p.dispatchSGR()
 	case 'b':
 		// REP (Repeat preceding graphic character)
-		count := p0
-		if count <= 0 {
-			count = 1
-		}
+		count := n
 		maxRep := p.Grid.Cols * p.Grid.Rows
 		if count > maxRep {
 			count = maxRep
@@ -296,24 +483,94 @@ func (p *Parser) dispatchCSI(final byte) {
 		if top < bottom && bottom <= p.Grid.Rows {
 			p.ScrollTop = top - 1
 			p.ScrollBottom = bottom - 1
+			p.Grid.TopMargin = p.ScrollTop
+			p.Grid.BotMargin = p.ScrollBottom
 			p.Grid.CursorX = 0
 			p.Grid.CursorY = 0
 			p.Grid.PendingWrap = false
 		}
 	case 's':
-		// DECSLRM (Set Left and Right Margins)
-		left, right := 1, p.Grid.Cols
-		if p.paramCount >= 1 && p.params[0] > 0 {
-			left = p.params[0]
+		if p.declrmm {
+			// DECSLRM (Set Left and Right Margins)
+			left, right := 1, p.Grid.Cols
+			if p.paramCount >= 1 && p.params[0] > 0 {
+				left = p.params[0]
+			}
+			if p.paramCount >= 2 && p.params[1] > 0 {
+				right = p.params[1]
+			}
+			if left < right && right <= p.Grid.Cols {
+				p.MarginLeft = left - 1
+				p.MarginRight = right - 1
+				p.Grid.LeftMargin = p.MarginLeft
+				p.Grid.RightMargin = p.MarginRight
+			}
+		} else {
+			// SCOSC
+			p.Grid.SavedX = p.Grid.CursorX
+			p.Grid.SavedY = p.Grid.CursorY
 		}
-		if p.paramCount >= 2 && p.params[1] > 0 {
-			right = p.params[1]
-		}
-		if left < right && right <= p.Grid.Cols {
-			p.MarginLeft = left - 1
-			p.MarginRight = right - 1
+	case 'u': // SCORC
+		p.Grid.CursorX = p.Grid.SavedX
+		p.Grid.CursorY = p.Grid.SavedY
+		p.Grid.PendingWrap = false
+	}
+}
+
+func (p *Parser) dispatchSGR() {
+	st := p.curStyle.Value()
+	if p.paramCount == 0 {
+		p.curStyle = unique.Make(grid.Style{})
+		return
+	}
+	for i := 0; i < p.paramCount; i++ {
+		code := p.params[i]
+		switch {
+		case code == 0:
+			st = grid.Style{}
+		case code >= 1 && code <= 9:
+			st.Attrs |= 1 << uint(code-1)
+		case code == 22:
+			st.Attrs &^= (1 << 0) | (1 << 1)
+		case code >= 23 && code <= 29:
+			st.Attrs &^= 1 << uint(code-21)
+		case code >= 30 && code <= 37:
+			st.FG = uint32(0x01000000 | (code - 30))
+		case code == 38:
+			if i+2 < p.paramCount && p.params[i+1] == 5 {
+				st.FG = uint32(0x02000000 | (p.params[i+2] & 0xFF))
+				i += 2
+			} else if i+4 < p.paramCount && p.params[i+1] == 2 {
+				r := uint32(p.params[i+2] & 0xFF)
+				g := uint32(p.params[i+3] & 0xFF)
+				b := uint32(p.params[i+4] & 0xFF)
+				st.FG = 0x03000000 | (r << 16) | (g << 8) | b
+				i += 4
+			}
+		case code == 39:
+			st.FG = 0
+		case code >= 40 && code <= 47:
+			st.BG = uint32(0x01000000 | (code - 40))
+		case code == 48:
+			if i+2 < p.paramCount && p.params[i+1] == 5 {
+				st.BG = uint32(0x02000000 | (p.params[i+2] & 0xFF))
+				i += 2
+			} else if i+4 < p.paramCount && p.params[i+1] == 2 {
+				r := uint32(p.params[i+2] & 0xFF)
+				g := uint32(p.params[i+3] & 0xFF)
+				b := uint32(p.params[i+4] & 0xFF)
+				st.BG = 0x03000000 | (r << 16) | (g << 8) | b
+				i += 4
+			}
+		case code == 49:
+			st.BG = 0
+		case code >= 90 && code <= 97:
+			st.FG = uint32(0x01000000 | (code - 90 + 8))
+		case code >= 100 && code <= 107:
+			st.BG = uint32(0x01000000 | (code - 100 + 8))
 		}
 	}
+	p.curStyle = unique.Make(st)
 }
 
 func decBoxRune(r rune) rune {
