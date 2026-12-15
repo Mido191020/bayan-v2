@@ -19,9 +19,9 @@ const (
 // alt-screen passthrough bytes. It strips OSC 52 clipboard queries, CSI 21 t
 // window-title queries, and ENQ (0x05), while forwarding all other bytes verbatim.
 type PassthroughSanitizer struct {
-	state int
 	buf   []byte
 	out   []byte
+	state int
 }
 
 // Reset clears any buffered partial escape sequence.
