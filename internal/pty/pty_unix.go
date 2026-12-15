@@ -54,8 +54,7 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 
 	if termios, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS); err == nil {
 		termios.Iflag |= unix.IUTF8
-		termios.Cc[unix.VDSUSP] = 0
-		_ = unix.IoctlSetTermios(int(pts.Fd()), unix.TCSADRAIN, termios)
+		_ = unix.IoctlSetTermios(int(pts.Fd()), unix.TCSETS, termios)
 	}
 
 	ws := &unix.Winsize{Row: rows, Col: cols, Xpixel: 0, Ypixel: 0}
