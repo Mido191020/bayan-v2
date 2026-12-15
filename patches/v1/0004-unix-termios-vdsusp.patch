@@ -1,0 +1,20 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bayan v2 Autonomous Builder <builder@bayan.local>
+Date: Tue, 15 Dec 2026 18:30:00 +0200
+Subject: [PATCH 4/7] pty/unix: clear VDSUSP (0x19) on macOS/BSD raw termios
+
+---
+ internal/pty/termios_bsd.go | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/internal/pty/termios_bsd.go b/internal/pty/termios_bsd.go
+--- a/internal/pty/termios_bsd.go
++++ b/internal/pty/termios_bsd.go
+@@ -6,4 +6,6 @@ package pty
+ func clearVDSUSP(t *unix.Termios) {
+ 	// VDSUSP (index 11 / Ctrl+Y = 0x19) suspends the process on macOS/BSD.
++	const vdsusp = 11
++	t.Cc[vdsusp] = 0
+ }
+-- 
+2.47.0
