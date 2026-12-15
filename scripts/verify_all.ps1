@@ -26,7 +26,7 @@ Write-Host "=== 5. T001-T015 Torture 100 chunk-invariance & a11y purity ==="
 go test -run TestParityTorture100 -count=1 ./internal/parity
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "=== 6. C30 Windows build-flag & zero-setx check ==="
+Write-Host "=== 6. C30 Windows build-flag & env check ==="
 python -c "import yaml, sys; d=yaml.safe_load(open('.goreleaser.yaml')); bad=[b.get('id') for b in d.get('builds',[]) if 'windows' in b.get('goos',[]) and any('-s -w' in str(x) for x in b.get('ldflags',[]))]; sys.exit(1 if bad else 0)"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
