@@ -96,7 +96,8 @@ jobs:
                       vals.extend(v if isinstance(v, list) else [str(v)])
                   joined = " ".join(str(x) for x in vals).lower()
                   if any(tok in joined for tok in bad):
-                      sys.exit(f"ERROR: Forbidden Windows strip/pack flag in .goreleaser.yaml build {b.get(\"id\")} (C30)")
+                      bid = b.get("id")
+                      sys.exit(f"ERROR: Forbidden Windows strip/pack flag in .goreleaser.yaml build {bid} (C30)")
           for u in cfg.get("upx", []):
               if "windows" in u.get("goos", []) or not u.get("goos"):
                   sys.exit("ERROR: Forbidden top-level upx for Windows in .goreleaser.yaml (C30)")
