@@ -80,40 +80,23 @@ func nonASCIIBidi(r rune) BidiClass {
 		return BidiL
 	case r == 0x200F:
 		return BidiR
-	// Hebrew
-	case r >= 0x0590 && r <= 0x05FF:
-		if r >= 0x0591 && r <= 0x05C7 && r != 0x05BE && r != 0x05C0 && r != 0x05C3 && r != 0x05C6 {
-			return BidiNSM
-		}
-		return BidiR
-	// Syriac, Thaana, NKo, Samaritan, Mandaic
-	case (r >= 0x0700 && r <= 0x074F) || (r >= 0x0750 && r <= 0x077F) ||
-		(r >= 0x08A0 && r <= 0x08FF) || (r >= 0xFB50 && r <= 0xFDFF) ||
-		(r >= 0xFE70 && r <= 0xFEFF) || (r >= 0x1EE00 && r <= 0x1EEFF):
-		if r == 0xFD3E || r == 0xFD3F {
-			return BidiON
-		}
-		return BidiAL
-	case (r >= 0x0780 && r <= 0x07BF) || (r >= 0x07C0 && r <= 0x07FF) ||
-		(r >= 0x0800 && r <= 0x085F) || (r >= 0xFB1D && r <= 0xFB4F):
-		return BidiR
-	// Emojis & Regional Indicators = ON
-	case (r >= 0x1F1E6 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF):
-		return BidiON
-	// Combining Diacritical Marks & Tag characters
-	case (r >= 0x0300 && r <= 0x036F) || (r >= 0xFE00 && r <= 0xFE0F) ||
-		(r >= 0x200B && r <= 0x200D) || r == 0xFEFF || (r >= 0xE0000 && r <= 0xE007F):
-		if r >= 0x0300 && r <= 0x036F {
-			return BidiNSM
-		}
-		return BidiBN
-	// General punctuation / box drawing / symbols
-	case (r >= 0x2000 && r <= 0x206F) || (r >= 0x2500 && r <= 0x257F):
-		if r >= 0x2000 && r <= 0x200A {
-			return BidiWS
-		}
-		return BidiON
 	default:
+		if r < 0 || r > 0x10FFFF {
+			return BidiL
+		}
+		u := uint32(r)
+		lo, hi := 0, len(bidiRanges)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if bidiRanges[mid].end < u {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo < len(bidiRanges) && u >= bidiRanges[lo].start && u <= bidiRanges[lo].end {
+			return bidiRanges[lo].class
+		}
 		return BidiL
 	}
 }
@@ -179,7 +162,7 @@ func LookupWidth(r rune) int {
 	if r == 0x06E5 || r == 0x06E6 {
 		return 1
 	}
-	if LookupBidi(r) == BidiNSM || LookupBidi(r) == BidiBN {
+	if LookupBidi(r) == BidiNSM || LookupBidi(r) == BidiBN || isZeroWidth(r) {
 		return 0
 	}
 	// Wide East Asian ranges
@@ -200,53 +183,60 @@ func LookupWidth(r rune) int {
 
 // LookupMirror returns the Bidi_Mirrored glyph for r, if any.
 func LookupMirror(r rune) (rune, bool) {
-	switch r {
-	case '(':
-		return ')', true
-	case ')':
-		return '(', true
-	case '[':
-		return ']', true
-	case ']':
-		return '[', true
-	case '{':
-		return '}', true
-	case '}':
-		return '{', true
-	case '<':
-		return '>', true
-	case '>':
-		return '<', true
-	case 0x00AB: // «
-		return 0x00BB, true
-	case 0x00BB: // »
-		return 0x00AB, true
-	case 0x2039: // ‹
-		return 0x203A, true
-	case 0x203A: // ›
-		return 0x2039, true
-	default:
+	if r < 0 || r > 0x10FFFF {
 		return 0, false
 	}
+	u := uint32(r)
+	lo, hi := 0, len(mirrorTable)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if mirrorTable[mid].r < u {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(mirrorTable) && mirrorTable[lo].r == u {
+		return rune(mirrorTable[lo].m), true
+	}
+	return 0, false
 }
 
 // LookupBracket returns the Bidi_Paired_Bracket_Type and canonical paired bracket.
 // Note: U+FD3E / U+FD3F are explicitly non-mirrored / BracketNone (B5).
 func LookupBracket(r rune) (BracketType, rune) {
-	switch r {
-	case '(':
-		return BracketOpen, ')'
-	case ')':
-		return BracketClose, '('
-	case '[':
-		return BracketOpen, ']'
-	case ']':
-		return BracketClose, '['
-	case '{':
-		return BracketOpen, '}'
-	case '}':
-		return BracketClose, '{'
-	default:
+	if r < 0 || r > 0x10FFFF {
 		return BracketNone, 0
 	}
+	u := uint32(r)
+	lo, hi := 0, len(bracketTable)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if bracketTable[mid].r < u {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(bracketTable) && bracketTable[lo].r == u {
+		return bracketTable[lo].btype, rune(bracketTable[lo].paired)
+	}
+	return BracketNone, 0
+}
+
+func isZeroWidth(r rune) bool {
+	if r < 0 || r > 0x10FFFF {
+		return false
+	}
+	u := uint32(r)
+	lo, hi := 0, len(zeroWidthRanges)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if zeroWidthRanges[mid].end < u {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo < len(zeroWidthRanges) && u >= zeroWidthRanges[lo].start && u <= zeroWidthRanges[lo].end
 }
