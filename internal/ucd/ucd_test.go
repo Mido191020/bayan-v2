@@ -30,6 +30,11 @@ func TestGeneratedTablesSanity(t *testing.T) {
 		{"U+2500 Box Drawing = ON width 1 (C13)", 0x2500, BidiON, JoinU, 1},
 		{"U+FD3E Ornate Left Paren = ON (B5)", 0xFD3E, BidiON, JoinU, 1},
 		{"U+FD3F Ornate Right Paren = ON (B5)", 0xFD3F, BidiON, JoinU, 1},
+		{"U+202F NNBSP = CS (T012)", 0x202F, BidiCS, JoinU, 1},
+		{"U+06DD End of Ayah = U", 0x06DD, BidiAN, JoinU, 1},
+		{"U+0750 Beh 3-dots = D", 0x0750, BidiAL, JoinD, 1},
+		{"U+0759 Dal 2-dots = R", 0x0759, BidiAL, JoinR, 1},
+		{"U+08A0 Beh V-below = D", 0x08A0, BidiAL, JoinD, 1},
 	}
 
 	for _, tc := range cases {

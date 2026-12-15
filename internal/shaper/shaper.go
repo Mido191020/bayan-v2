@@ -68,7 +68,34 @@ var arabicForms = map[rune]presForms{
 	0x0648: {0xFEED, 0xFEED, 0xFEEE, 0xFEEE}, // Waw
 	0x0649: {0xFEEF, 0xFEEF, 0xFEF0, 0xFEF0}, // Alef Maksura
 	0x064A: {0xFEF1, 0xFEF3, 0xFEF4, 0xFEF2}, // Yeh
+	// Perso-Arabic Forms-A
+	0x0679: {0xFB66, 0xFB68, 0xFB69, 0xFB67}, // Tteh
+	0x067E: {0xFB56, 0xFB58, 0xFB59, 0xFB57}, // Peh
+	0x0686: {0xFB7A, 0xFB7C, 0xFB7D, 0xFB7B}, // Tcheh
+	0x0688: {0xFB88, 0xFB88, 0xFB89, 0xFB89}, // Ddal
+	0x0691: {0xFB8C, 0xFB8C, 0xFB8D, 0xFB8D}, // Rreh
+	0x0698: {0xFB8A, 0xFB8A, 0xFB8B, 0xFB8B}, // Jeh
+	0x06A9: {0xFB8E, 0xFB90, 0xFB91, 0xFB8F}, // Keheh
+	0x06AF: {0xFB92, 0xFB94, 0xFB95, 0xFB93}, // Gaf
+	0x06BA: {0xFB9E, 0xFB9E, 0xFB9F, 0xFB9F}, // Noon Ghunna
+	0x06BE: {0xFBAA, 0xFBAC, 0xFBAD, 0xFBAB}, // Heh Doachashmee
+	0x06C0: {0xFBA4, 0xFBA4, 0xFBA5, 0xFBA5}, // Heh With Yeh Above
+	0x06C1: {0xFBA6, 0xFBA8, 0xFBA9, 0xFBA7}, // Heh Goal
+	0x06CC: {0xFBFC, 0xFBFE, 0xFBFF, 0xFBFD}, // Farsi Yeh
+	0x06D2: {0xFBAE, 0xFBAE, 0xFBAF, 0xFBAF}, // Yeh Barree
 }
+
+var reverseForms = func() map[rune]rune {
+	m := make(map[rune]rune, len(arabicForms)*4)
+	for base, forms := range arabicForms {
+		for _, pf := range forms {
+			if _, exists := m[pf]; !exists {
+				m[pf] = base
+			}
+		}
+	}
+	return m
+}()
 
 // Shape performs contextual Arabic shaping and Lam-Alef ligature collapse.
 // Unmapped Extended Arabic runes (e.g. 0750-077F, 06CE, 06B5, 06AC, 1EE00) pass through unchanged.
@@ -96,6 +123,14 @@ func Shape(logical []rune, s *Scratch) []ShapedGlyph {
 						Form:      FormIsolated,
 						Collapsed: true,
 					})
+					// Preserve all intervening [Mn*] marks (S1: zero data loss)
+					for k := i + 1; k < j; k++ {
+						s.Glyphs = append(s.Glyphs, ShapedGlyph{
+							Rune:      logical[k],
+							SourceIdx: uint32(k),
+							Form:      FormIsolated,
+						})
+					}
 					s.CollapsedCells++
 					i = j
 					continue
@@ -212,14 +247,11 @@ func UnshapePresentationForms(in []rune, out []rune) []rune {
 		case 0xFEF5, 0xFEF6:
 			out = append(out, 0x0644, 0x0622)
 		default:
-			base := r
-			for k, forms := range arabicForms {
-				if r == forms[0] || r == forms[1] || r == forms[2] || r == forms[3] {
-					base = k
-					break
-				}
+			if base, ok := reverseForms[r]; ok {
+				out = append(out, base)
+			} else {
+				out = append(out, r)
 			}
-			out = append(out, base)
 		}
 	}
 	return out

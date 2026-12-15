@@ -2,6 +2,15 @@ package pty
 
 import "io"
 
+// Config configures a pseudo-terminal session.
+type Config struct {
+	Command string
+	Args    []string
+	Cols    uint16
+	Rows    uint16
+	Env     []string
+}
+
 // Session abstracts a pseudo-terminal session (ConPTY on Windows, /dev/ptmx on Unix, or mock).
 type Session interface {
 	io.ReadWriteCloser

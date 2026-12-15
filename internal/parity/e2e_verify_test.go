@@ -12,8 +12,13 @@ type tortureFile struct {
 }
 
 type tortureFixture struct {
-	ID string `json:"id"`
-	In string `json:"in"`
+	ID          string `json:"id"`
+	In          string `json:"in"`
+	WantLogical string `json:"want_logical"`
+	WantVisual  string `json:"want_visual"`
+	Dir         string `json:"dir"`
+	Cols        int    `json:"cols"`
+	Rows        int    `json:"rows"`
 }
 
 func TestParityTorture100(t *testing.T) {
@@ -32,13 +37,16 @@ func TestParityTorture100(t *testing.T) {
 	chunks := []int{1, 7, 64, 4096}
 	for _, fx := range tf.Fixtures {
 		t.Run(fx.ID, func(t *testing.T) {
-			var baseline []byte
-			for idx, c := range chunks {
-				got := RunChunked([]byte(fx.In), c, false)
-				if idx == 0 {
-					baseline = got
-				} else if !bytes.Equal(got, baseline) {
-					t.Fatalf("chunk %d mismatch for %s", c, fx.ID)
+			for _, c := range chunks {
+				gotVis := string(bytes.TrimRight(RunChunked([]byte(fx.In), c, false), "\n\x00 "))
+				wantVis := string(bytes.TrimRight([]byte(fx.WantVisual), "\n\x00 "))
+				if fx.WantVisual != "" && gotVis != wantVis {
+					t.Fatalf("chunk %d visual mismatch for %s:\ngot:  %q\nwant: %q", c, fx.ID, gotVis, wantVis)
+				}
+				gotLog := string(bytes.TrimRight(RunChunked([]byte(fx.In), c, true), "\n\x00 "))
+				wantLog := string(bytes.TrimRight([]byte(fx.WantLogical), "\n\x00 "))
+				if fx.WantLogical != "" && gotLog != wantLog {
+					t.Fatalf("chunk %d logical mismatch for %s:\ngot:  %q\nwant: %q", c, fx.ID, gotLog, wantLog)
 				}
 			}
 			// A11y purity: zero U+FE70..FEFF

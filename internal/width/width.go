@@ -23,10 +23,24 @@ func RuneWidth(r rune) int {
 // StringWidth returns the total display width of s.
 func StringWidth(s string) int {
 	total := 0
-	for _, r := range s {
-		total += RuneWidth(r)
+	for c := range Clusters(s) {
+		total += c.Width
 	}
 	return total
+}
+
+func isRI(r rune) bool {
+	return r >= 0x1F1E6 && r <= 0x1F1FF
+}
+
+func isSkinTone(r rune) bool {
+	return r >= 0x1F3FB && r <= 0x1F3FF
+}
+
+func isExtendedPictographic(r rune) bool {
+	return (r >= 0x1F300 && r <= 0x1FAFF) ||
+		(r >= 0x2600 && r <= 0x27BF) ||
+		(r >= 0x231A && r <= 0x23FF)
 }
 
 // Clusters yields UAX #29-style grapheme clusters from s.
@@ -38,9 +52,40 @@ func Clusters(s string) iter.Seq[Cluster] {
 			start := i
 			w := RuneWidth(r)
 			i += sz
+
+			// Regional_Indicator pair: 2 RIs = 1 cluster of width 2
+			if isRI(r) {
+				if i < len(s) {
+					next, nsz := utf8.DecodeRuneInString(s[i:])
+					if isRI(next) {
+						i += nsz
+						w = 2
+					}
+				}
+				if !yield(Cluster{Text: s[start:i], Width: w}) {
+					return
+				}
+				continue
+			}
+
+			inEmoji := isExtendedPictographic(r)
 			for i < len(s) {
 				next, nsz := utf8.DecodeRuneInString(s[i:])
-				if isExtending(next) {
+				if next == 0x200D {
+					i += nsz
+					// GB11: Extended_Pictographic (Extend*) ZWJ x Extended_Pictographic
+					if inEmoji && i < len(s) {
+						after, asz := utf8.DecodeRuneInString(s[i:])
+						if isExtendedPictographic(after) {
+							i += asz
+							w = 2
+							continue
+						}
+					}
+					// Non-emoji ZWJ (e.g. Arabic): ZWJ attaches, break after ZWJ
+					break
+				}
+				if isExtending(next) || isSkinTone(next) {
 					i += nsz
 					continue
 				}

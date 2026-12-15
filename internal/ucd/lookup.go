@@ -55,7 +55,7 @@ func nonASCIIBidi(r rune) BidiClass {
 		return BidiB
 	case r == 0x0085:
 		return BidiB
-	case r == 0x00A0:
+	case r == 0x00A0 || r == 0x202F:
 		return BidiCS
 	// Explicit directional formatting characters
 	case r == 0x202A:
@@ -122,6 +122,29 @@ func LookupJoin(r rune) JoinType {
 	}
 	if r >= 0x0600 && r <= 0x06FF {
 		return JoinType((arabicFastTable[r-0x0600] >> 5) & 0x07)
+	}
+	// Arabic Supplement (0750..077F)
+	if r >= 0x0750 && r <= 0x077F {
+		switch r {
+		case 0x0759, 0x075A, 0x075B, 0x076B, 0x076C, 0x0771, 0x0773, 0x0774, 0x0778, 0x0779:
+			return JoinR
+		default:
+			return JoinD
+		}
+	}
+	// Arabic Extended-B (0870..089F) & Arabic Extended-A (08A0..08FF)
+	if r >= 0x0870 && r <= 0x08FF {
+		switch {
+		case (r >= 0x08D3 && r <= 0x08E1) || (r >= 0x08E3 && r <= 0x08FF) || (r >= 0x0898 && r <= 0x089F):
+			return JoinT
+		case r == 0x08AA || r == 0x08AB || r == 0x08AC || r == 0x08AE || r == 0x08B1 || r == 0x08B2 ||
+			r == 0x08B9 || r == 0x088E:
+			return JoinR
+		case (r >= 0x08A0 && r <= 0x08C8) || (r >= 0x0889 && r <= 0x088D):
+			return JoinD
+		default:
+			return JoinU
+		}
 	}
 	// Combining marks are Transparent
 	if (r >= 0x0300 && r <= 0x036F) || (r >= 0xFE00 && r <= 0xFE0F) || r == 0x200D {

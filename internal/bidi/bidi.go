@@ -145,37 +145,136 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, s *Scratch) ([]run
 		}
 	}
 
-	// W1-W7: Weak types
+	// W1: NSM takes previous class (or sos)
 	prev := ucd.BidiL
 	if baseLevel%2 == 1 {
 		prev = ucd.BidiR
 	}
 	for i := 0; i < n; i++ {
-		c := s.classes[i]
-		if c == ucd.BidiNSM {
+		if s.classes[i] == ucd.BidiNSM {
 			s.classes[i] = prev
-			continue
+		} else {
+			prev = s.classes[i]
 		}
-		if c == ucd.BidiAL {
+	}
+
+	// W2: EN becomes AN if last strong type was AL
+	lastStrong := ucd.BidiL
+	if baseLevel%2 == 1 {
+		lastStrong = ucd.BidiR
+	}
+	for i := 0; i < n; i++ {
+		c := s.classes[i]
+		if c == ucd.BidiL || c == ucd.BidiR || c == ucd.BidiAL {
+			lastStrong = c
+		} else if c == ucd.BidiEN && lastStrong == ucd.BidiAL {
+			s.classes[i] = ucd.BidiAN
+		}
+	}
+
+	// W3: AL becomes R
+	for i := 0; i < n; i++ {
+		if s.classes[i] == ucd.BidiAL {
 			s.classes[i] = ucd.BidiR
-			prev = ucd.BidiR
-			continue
 		}
-		if c == ucd.BidiEN && prev == ucd.BidiR {
-			// W2/W7: keep EN if preceded by L, else AN if AL
+	}
+
+	// W4: Single ES/CS between EN/AN
+	for i := 1; i < n-1; i++ {
+		c := s.classes[i]
+		if c == ucd.BidiES && s.classes[i-1] == ucd.BidiEN && s.classes[i+1] == ucd.BidiEN {
+			s.classes[i] = ucd.BidiEN
+		} else if c == ucd.BidiCS {
+			if s.classes[i-1] == ucd.BidiEN && s.classes[i+1] == ucd.BidiEN {
+				s.classes[i] = ucd.BidiEN
+			} else if s.classes[i-1] == ucd.BidiAN && s.classes[i+1] == ucd.BidiAN {
+				s.classes[i] = ucd.BidiAN
+			}
 		}
-		prev = s.classes[i]
+	}
+
+	// W5: ET adjacent to EN becomes EN
+	for i := 0; i < n; i++ {
+		if s.classes[i] == ucd.BidiET {
+			j := i
+			for j < n && s.classes[j] == ucd.BidiET {
+				j++
+			}
+			if (i > 0 && s.classes[i-1] == ucd.BidiEN) || (j < n && s.classes[j] == ucd.BidiEN) {
+				for k := i; k < j; k++ {
+					s.classes[k] = ucd.BidiEN
+				}
+			}
+			i = j - 1
+		}
+	}
+
+	// W6: Remaining ES, ET, CS become ON
+	for i := 0; i < n; i++ {
+		c := s.classes[i]
+		if c == ucd.BidiES || c == ucd.BidiET || c == ucd.BidiCS {
+			s.classes[i] = ucd.BidiON
+		}
+	}
+
+	// W7: EN becomes L if last strong type was L
+	lastStrong = ucd.BidiL
+	if baseLevel%2 == 1 {
+		lastStrong = ucd.BidiR
+	}
+	for i := 0; i < n; i++ {
+		c := s.classes[i]
+		if c == ucd.BidiL || c == ucd.BidiR {
+			lastStrong = c
+		} else if c == ucd.BidiEN && lastStrong == ucd.BidiL {
+			s.classes[i] = ucd.BidiL
+		}
 	}
 
 	// N1-N2: Neutrals
 	for i := 0; i < n; i++ {
 		c := s.classes[i]
-		if c == ucd.BidiWS || c == ucd.BidiON || c == ucd.BidiCS || c == ucd.BidiES || c == ucd.BidiET {
-			if s.levels[i]%2 == 1 {
-				s.classes[i] = ucd.BidiR
-			} else {
-				s.classes[i] = ucd.BidiL
+		if c == ucd.BidiWS || c == ucd.BidiON {
+			j := i
+			for j < n && (s.classes[j] == ucd.BidiWS || s.classes[j] == ucd.BidiON) {
+				j++
 			}
+			// N1: surrounding strong types
+			leftStrong := ucd.BidiL
+			if s.levels[i]%2 == 1 {
+				leftStrong = ucd.BidiR
+			}
+			if i > 0 {
+				lc := s.classes[i-1]
+				if lc == ucd.BidiL {
+					leftStrong = ucd.BidiL
+				} else if lc == ucd.BidiR || lc == ucd.BidiEN || lc == ucd.BidiAN {
+					leftStrong = ucd.BidiR
+				}
+			}
+			rightStrong := ucd.BidiL
+			if s.levels[j-1]%2 == 1 {
+				rightStrong = ucd.BidiR
+			}
+			if j < n {
+				rc := s.classes[j]
+				if rc == ucd.BidiL {
+					rightStrong = ucd.BidiL
+				} else if rc == ucd.BidiR || rc == ucd.BidiEN || rc == ucd.BidiAN {
+					rightStrong = ucd.BidiR
+				}
+			}
+			resolved := ucd.BidiL
+			if leftStrong == rightStrong {
+				resolved = leftStrong
+			} else if s.levels[i]%2 == 1 {
+				// N2: embedding direction
+				resolved = ucd.BidiR
+			}
+			for k := i; k < j; k++ {
+				s.classes[k] = resolved
+			}
+			i = j - 1
 		}
 	}
 
@@ -242,6 +341,21 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, s *Scratch) ([]run
 		s.visual[i] = r
 	}
 
+	// Cluster-atomic L2 fix: keep combining marks, skin-tone modifiers, and RI pairs in logical order
+	for i := 0; i < n; {
+		// Detect reversed cluster: if s.order[i] > s.order[i+1] and they belong to same cluster
+		j := i + 1
+		for j < n && s.order[j] == s.order[j-1]-1 && isClusterContinuation(logical[s.order[j-1]]) {
+			j++
+		}
+		if j-i > 1 {
+			for l, r := i, j-1; l < r; l, r = l+1, r-1 {
+				s.visual[l], s.visual[r] = s.visual[r], s.visual[l]
+			}
+		}
+		i = j
+	}
+
 	return s.visual[:n], baseLevel
 }
 
@@ -256,4 +370,10 @@ func ensureCap[T any](sl []T, n int) []T {
 		return make([]T, n)
 	}
 	return sl[:n]
+}
+
+func isClusterContinuation(r rune) bool {
+	bc := ucd.LookupBidi(r)
+	return bc == ucd.BidiNSM || r == 0x200D || (r >= 0xFE00 && r <= 0xFE0F) ||
+		(r >= 0x1F3FB && r <= 0x1F3FF) || (r >= 0x1F1E6 && r <= 0x1F1FF)
 }

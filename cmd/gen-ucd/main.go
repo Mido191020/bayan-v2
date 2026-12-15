@@ -161,7 +161,7 @@ func arabicJoinType(r rune) uint8 {
 		return joinD
 	case (r >= 0x0626 && r <= 0x064A) || (r >= 0x0678 && r <= 0x06D1):
 		return joinD
-	case r == 0x06E5 || r == 0x06E6:
+	case r == 0x06DD || r == 0x06E5 || r == 0x06E6:
 		return joinU
 	case r >= 0x064B && r <= 0x065F || r == 0x0670 || (r >= 0x06D6 && r <= 0x06ED):
 		return joinT

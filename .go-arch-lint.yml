@@ -46,8 +46,6 @@ components:
     in: cmd/gen-ucd
 
 deps:
-  ucd:
-    canUse: []
   bidi:
     mayDependOn:
       - ucd
@@ -109,5 +107,3 @@ deps:
   cmd-bayan:
     mayDependOn:
       - engine
-  cmd-gen-ucd:
-    canUse: []

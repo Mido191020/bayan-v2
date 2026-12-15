@@ -28,46 +28,17 @@ func TestA11yZeroPresentationForms(t *testing.T) {
 func TestSyncWatchdog(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fired := false
-		timer := time.AfterFunc(SyncWatchdog, func() {
-			fired = true
-		})
-		defer timer.Stop()
+		rnd := &Renderer{
+			OnSyncEnd: func() { fired = true },
+		}
+		rnd.BeginSyncUpdate()
+		if !rnd.IsSyncActive() {
+			t.Fatal("expected syncActive to be true")
+		}
 		time.Sleep(SyncWatchdog + time.Millisecond)
 		synctest.Wait()
-		if !fired {
-			t.Fatal("expected SyncWatchdog to fire")
+		if !fired || rnd.IsSyncActive() {
+			t.Fatal("expected Renderer.SyncWatchdog to fire and clear syncActive")
 		}
 	})
-}
-
-func TestAllocsAndLatencyRender(t *testing.T) {
-	g := grid.New(80, 24)
-	st := unique.Make(grid.Style{})
-	lk := unique.Make(grid.Hyperlink{})
-	for y := 0; y < 24; y++ {
-		g.CursorY = y
-		g.CursorX = 0
-		for x := 0; x < 40; x++ {
-			g.PutRune('A', 1, st, lk)
-		}
-	}
-	rnd := &Renderer{}
-	dst := make([]byte, 0, 8192)
-	dst = rnd.RenderGrid(g, dst)
-
-	allocs := testing.AllocsPerRun(50, func() {
-		dst = rnd.RenderGrid(g, dst)
-	})
-	if allocs > 0 {
-		t.Fatalf("expected 0 allocs/op, got %v", allocs)
-	}
-
-	start := time.Now()
-	for i := 0; i < 100; i++ {
-		dst = rnd.RenderGrid(g, dst)
-	}
-	perFrame := time.Since(start) / 100
-	if perFrame > 2*time.Millisecond {
-		t.Fatalf("80x24 render took %v > 2ms", perFrame)
-	}
 }

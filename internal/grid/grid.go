@@ -45,7 +45,45 @@ type Grid struct {
 	AltActive   bool
 	SavedX      int
 	SavedY      int
-	AltCells    []Cell
+	AltCells        []Cell
+	DirtyRows       []uint64
+	ScrollbackBytes int
+}
+
+const (
+	MaxScrollbackBytes     = 64 * 1024 * 1024
+	MaxScrollbackLineBytes = 64 * 1024
+)
+
+// MarkDirty marks row as dirty in the DirtyRows bitset.
+func (g *Grid) MarkDirty(row int) {
+	if row < 0 || row >= g.Rows {
+		return
+	}
+	word := row / 64
+	if word >= len(g.DirtyRows) {
+		return
+	}
+	g.DirtyRows[word] |= 1 << (uint(row) % 64)
+}
+
+// IsDirty reports whether row is marked dirty.
+func (g *Grid) IsDirty(row int) bool {
+	if row < 0 || row >= g.Rows {
+		return false
+	}
+	word := row / 64
+	if word >= len(g.DirtyRows) {
+		return false
+	}
+	return (g.DirtyRows[word] & (1 << (uint(row) % 64))) != 0
+}
+
+// ClearDirty resets all dirty row bits.
+func (g *Grid) ClearDirty() {
+	for i := range g.DirtyRows {
+		g.DirtyRows[i] = 0
+	}
 }
 
 // New creates a Grid with the given dimensions.
@@ -65,6 +103,7 @@ func New(cols, rows int) *Grid {
 		RightMargin: cols - 1,
 		Cells:       make([]Cell, cols*rows),
 		MaxScroll:   10000,
+		DirtyRows:   make([]uint64, (rows+63)/64),
 	}
 }
 
@@ -82,12 +121,22 @@ func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handl
 		g.CursorY = g.Rows - 1
 	}
 	idx := g.CursorY*g.Cols + g.CursorX
+	// V5: clear orphan half of wide cell if overwriting lead or spacer
+	if g.Cells[idx].Width == 2 && g.CursorX+1 < g.Cols {
+		g.Cells[idx+1] = Cell{}
+	} else if g.Cells[idx].Rune == 0 && g.Cells[idx].Width == 0 && g.CursorX > 0 && g.Cells[idx-1].Width == 2 {
+		g.Cells[idx-1] = Cell{}
+	}
 	g.Cells[idx] = Cell{
 		Style: st,
 		Link:  lk,
 		Rune:  r,
 		Width: w,
 	}
+	if w == 2 && g.CursorX+1 < g.Cols {
+		g.Cells[idx+1] = Cell{Style: st, Link: lk}
+	}
+	g.MarkDirty(g.CursorY)
 	step := int(w)
 	if step < 1 {
 		step = 1

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Mido191020/bayan-v2/internal/bidi"
 	"github.com/Mido191020/bayan-v2/internal/grid"
+	"github.com/Mido191020/bayan-v2/internal/security"
 	"github.com/Mido191020/bayan-v2/internal/shaper"
 )
 
@@ -26,11 +27,50 @@ var bufPool = sync.Pool{
 
 // Renderer renders a Grid into ANSI/UTF-8 bytes using pooled *[]byte buffers.
 type Renderer struct {
-	A11yMode bool
-	bidiScr  bidi.Scratch
-	shapeScr shaper.Scratch
-	rowBuf   []rune
-	visBuf   []rune
+	A11yMode   bool
+	bidiScr    bidi.Scratch
+	shapeScr   shaper.Scratch
+	rowBuf     []rune
+	sanBuf     []rune
+	visBuf     []rune
+	syncMu     sync.Mutex
+	syncActive bool
+	syncTimer  *time.Timer
+	OnSyncEnd  func()
+}
+
+// BeginSyncUpdate starts DEC 2026 synchronized output with a 1s watchdog.
+func (r *Renderer) BeginSyncUpdate() {
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	r.syncActive = true
+	if r.syncTimer != nil {
+		r.syncTimer.Stop()
+	}
+	r.syncTimer = time.AfterFunc(SyncWatchdog, func() {
+		r.EndSyncUpdate()
+		if r.OnSyncEnd != nil {
+			r.OnSyncEnd()
+		}
+	})
+}
+
+// EndSyncUpdate ends DEC 2026 synchronized output (2026 l or resize).
+func (r *Renderer) EndSyncUpdate() {
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	r.syncActive = false
+	if r.syncTimer != nil {
+		r.syncTimer.Stop()
+		r.syncTimer = nil
+	}
+}
+
+// IsSyncActive reports whether DEC 2026 synchronized output is active.
+func (r *Renderer) IsSyncActive() bool {
+	r.syncMu.Lock()
+	defer r.syncMu.Unlock()
+	return r.syncActive
 }
 
 // RenderGrid renders all rows of g into dst (or a pooled buffer if dst == nil).
@@ -41,15 +81,22 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 		r.rowBuf = g.RowRunes(y, r.rowBuf)
 		if len(r.rowBuf) > 0 {
 			if r.A11yMode {
-				// A11y purity: skip Arabic Presentation Forms-B (U+FE70..FEFF)
-				for _, ch := range r.rowBuf {
+				// A11y purity: sanitize and emit logical order (zero U+FE70..FEFF)
+				r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+				for _, ch := range r.sanBuf {
 					dst = utf8.AppendRune(dst, ch)
 				}
 			} else {
-				vis, _ := bidi.ReorderLogicalToVisual(r.rowBuf, bidi.DirAuto, &r.bidiScr)
-				glyphs := shaper.Shape(vis, &r.shapeScr)
+				// Pipeline order: Sanitize -> Shape (LOGICAL) -> BiDi (VISUAL)
+				r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+				glyphs := shaper.Shape(r.sanBuf, &r.shapeScr)
+				r.visBuf = r.visBuf[:0]
 				for _, gl := range glyphs {
-					dst = utf8.AppendRune(dst, gl.Rune)
+					r.visBuf = append(r.visBuf, gl.Rune)
+				}
+				vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, bidi.DirAuto, &r.bidiScr)
+				for _, ch := range vis {
+					dst = utf8.AppendRune(dst, ch)
 				}
 			}
 		}

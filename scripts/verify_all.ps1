@@ -61,4 +61,8 @@ Remove-Item Env:GOOS -ErrorAction SilentlyContinue
 Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
 Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
 
+Write-Host "=== 8. go-arch-lint DAG check ==="
+go run github.com/fe3dback/go-arch-lint@v1.19.3 check
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 Write-Host "=== ALL VERIFICATION GATES PASSED (EXIT 0) ==="

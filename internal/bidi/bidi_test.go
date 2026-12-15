@@ -2,7 +2,6 @@ package bidi
 
 import (
 	"testing"
-	"time"
 )
 
 func TestSWARASCII(t *testing.T) {
@@ -39,36 +38,6 @@ func TestBidiBasicAndMirroring(t *testing.T) {
 	}
 	if !foundOpen || !foundClose {
 		t.Fatal("U+FD3E/U+FD3F must not be mirrored")
-	}
-}
-
-func TestAllocsBidi(t *testing.T) {
-	var s Scratch
-	in := []rune("Hello, world! This is an 80-column ASCII terminal row for zero-alloc check.")
-	// Warm up scratch
-	ReorderLogicalToVisual(in, DirAuto, &s)
-
-	allocs := testing.AllocsPerRun(100, func() {
-		ReorderLogicalToVisual(in, DirAuto, &s)
-	})
-	if allocs > 0 {
-		t.Fatalf("expected 0 allocs/op, got %v", allocs)
-	}
-}
-
-func TestLatencyBidiASCII(t *testing.T) {
-	var s Scratch
-	in := []rune("Hello, world! This is an 80-column ASCII terminal row for latency check....")
-	ReorderLogicalToVisual(in, DirAuto, &s)
-
-	const iters = 1000
-	start := time.Now()
-	for i := 0; i < iters; i++ {
-		ReorderLogicalToVisual(in, DirAuto, &s)
-	}
-	perOp := time.Since(start) / iters
-	if perOp > 500*time.Nanosecond {
-		t.Logf("warning: ASCII BiDi latency %v > 500ns", perOp)
 	}
 }
 

@@ -59,12 +59,11 @@ func SanitizeRunes(in []rune, out []rune) []rune {
 	return out
 }
 
-// SanitizeControlRunes replaces C0/C1 control runes (except \t, \n, \r) with U+FFFD.
+// SanitizeControlRunes strips C0/C1 control runes (except \t, \n, \r).
 func SanitizeControlRunes(in []rune, out []rune) []rune {
 	out = out[:0]
 	for _, r := range in {
 		if (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || (r >= 0x7F && r <= 0x9F) {
-			out = append(out, 0xFFFD)
 			continue
 		}
 		out = append(out, r)

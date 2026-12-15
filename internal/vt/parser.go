@@ -4,7 +4,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Mido191020/bayan-v2/internal/grid"
-	"github.com/Mido191020/bayan-v2/internal/ucd"
+	"github.com/Mido191020/bayan-v2/internal/width"
 	"unique"
 )
 
@@ -18,6 +18,8 @@ const (
 	stateCSIParam   = 3
 	stateOSCString  = 4
 	stateDCSString  = 5
+	stateCharsetG0  = 6
+	stateAPCString  = 7
 )
 
 // Parser is a chunk-invariant Paul Williams VT500 state machine.
@@ -138,8 +140,10 @@ func (p *Parser) feedByte(b byte) {
 			p.state = stateDCSString
 			p.oscBuf = p.oscBuf[:0]
 		case '(':
-			p.G0Box = false
-			p.state = stateGround
+			p.state = stateCharsetG0
+		case '_':
+			p.state = stateAPCString
+			p.oscBuf = p.oscBuf[:0]
 		default:
 			p.state = stateGround
 		}
@@ -172,8 +176,16 @@ func (p *Parser) feedByte(b byte) {
 			p.state = stateGround
 		}
 
-	case stateOSCString, stateDCSString:
-		if b == 0x07 || b == 0x9C { // BEL or ST
+	case stateCharsetG0:
+		if b == '0' {
+			p.G0Box = true
+		} else if b == 'B' {
+			p.G0Box = false
+		}
+		p.state = stateGround
+
+	case stateOSCString, stateDCSString, stateAPCString:
+		if b == 0x07 { // BEL
 			p.state = stateGround
 			p.oscBuf = p.oscBuf[:0]
 			return
@@ -193,7 +205,7 @@ func (p *Parser) handleRune(r rune) {
 	if p.state == stateOSCString || p.state == stateDCSString {
 		return
 	}
-	w := uint8(ucd.LookupWidth(r))
+	w := uint8(width.RuneWidth(r))
 	p.Grid.PutRune(r, w, p.curStyle, p.curLink)
 }
 
