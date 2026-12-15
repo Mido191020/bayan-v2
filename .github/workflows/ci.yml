@@ -62,6 +62,7 @@ jobs:
           CGO_ENABLED: "1"
         run: |
           go test -race -shuffle=on -vet=all -count=1 ./...
+          go test -race -tags=integration -count=1 ./internal/engine
 
       - name: Run synctest deterministic timer gates
         shell: bash

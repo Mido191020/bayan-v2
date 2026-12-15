@@ -41,6 +41,9 @@ func TestDifferentialV1Parity(t *testing.T) {
 			}
 			v1Out := bytes.TrimRight(v1Raw, "\r\n\x00 ")
 			diff := !bytes.Equal(v1Out, v2Out)
+			if diff {
+				t.Errorf("%s: v1 vs v2 mismatch:\nv1: %q\nv2: %q", fx.ID, v1Out, v2Out)
+			}
 			t.Logf("%s: diff=%v v1=%v v2=%v delta=%v", fx.ID, diff, v1Dur, v2Dur, v1Dur-v2Dur)
 		})
 	}

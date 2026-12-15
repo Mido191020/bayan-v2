@@ -54,7 +54,7 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 
 	if termios, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TCGETS); err == nil {
 		termios.Iflag |= unix.IUTF8
-		_ = unix.IoctlSetTermios(int(pts.Fd()), unix.TCSETS, termios)
+		_ = unix.IoctlSetTermios(int(pts.Fd()), unix.TCSETSW, termios)
 	}
 
 	ws := &unix.Winsize{Row: rows, Col: cols, Xpixel: 0, Ypixel: 0}
@@ -67,7 +67,7 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 	cmd.Stdin = pts
 	cmd.Stdout = pts
 	cmd.Stderr = pts
-	cmd.SysProcAttr = &unix.SysProcAttr{Setsid: true, Setctty: true}
+	cmd.SysProcAttr = &unix.SysProcAttr{Setsid: true, Setctty: true, Pdeathsig: unix.SIGTERM}
 
 	if err := cmd.Start(); err != nil {
 		_ = pts.Close()
