@@ -457,6 +457,9 @@ func (p *Parser) dispatchCSI(final byte) {
 	case 'K': // EL
 		p.Grid.EraseInLine(p0)
 	case 'L': // IL (Insert Lines)
+		if p.Grid.CursorY < p.Grid.TopMargin || p.Grid.CursorY > p.Grid.BotMargin {
+			return
+		}
 		oldTop := p.Grid.TopMargin
 		p.Grid.TopMargin = p.Grid.CursorY
 		// Shift lines down within [CursorY, BotMargin]
@@ -477,6 +480,9 @@ func (p *Parser) dispatchCSI(final byte) {
 		}
 		p.Grid.TopMargin = oldTop
 	case 'M': // DL (Delete Lines)
+		if p.Grid.CursorY < p.Grid.TopMargin || p.Grid.CursorY > p.Grid.BotMargin {
+			return
+		}
 		oldTop := p.Grid.TopMargin
 		p.Grid.TopMargin = p.Grid.CursorY
 		p.Grid.ScrollUp(n)

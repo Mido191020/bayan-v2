@@ -184,6 +184,9 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			continue
 		}
 		r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+		if isFenceRunes(r.sanBuf) {
+			_ = r.isolator.ProcessLine(string(r.sanBuf))
+		}
 		if r.A11yMode || bidi.IsASCIIRunes(r.sanBuf) {
 			rowBase := y * g.Cols
 			for x := 0; x < len(r.sanBuf) && x < g.Cols; x++ {
@@ -200,21 +203,19 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			}
 			continue
 		}
-		c0 := g.Cells[y*g.Cols]
-		if c0.Style != lastStyle {
-			dst = appendSGR(dst, c0.Style.Value())
-			lastStyle = c0.Style
-		}
-		if c0.Link != lastLink {
-			dst = appendOSC8(dst, c0.Link.Value())
-			lastLink = c0.Link
-		}
-		if isFenceRunes(r.sanBuf) {
-			_ = r.isolator.ProcessLine(string(r.sanBuf))
-		}
+		rowBase := y * g.Cols
 		if r.isolator.InFence {
-			for _, ch := range r.sanBuf {
-				dst = utf8.AppendRune(dst, ch)
+			for x := 0; x < len(r.sanBuf) && x < g.Cols; x++ {
+				cell := g.Cells[rowBase+x]
+				if cell.Style != lastStyle {
+					dst = appendSGR(dst, cell.Style.Value())
+					lastStyle = cell.Style
+				}
+				if cell.Link != lastLink {
+					dst = appendOSC8(dst, cell.Link.Value())
+					lastLink = cell.Link
+				}
+				dst = utf8.AppendRune(dst, r.sanBuf[x])
 			}
 			continue
 		}
@@ -225,9 +226,28 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			r.visBuf = append(r.visBuf, gl.Rune)
 		}
 		vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, r.Dir, &r.bidiScr)
-		for _, ch := range vis {
+		order := r.bidiScr.VisualOrder()
+		for vIdx, ch := range vis {
 			if (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069) {
 				continue
+			}
+			srcIdx := vIdx
+			if vIdx < len(order) {
+				gIdx := order[vIdx]
+				if gIdx >= 0 && gIdx < len(glyphs) {
+					srcIdx = int(glyphs[gIdx].SourceIdx)
+				}
+			}
+			if srcIdx >= 0 && srcIdx < g.Cols {
+				cell := g.Cells[rowBase+srcIdx]
+				if cell.Style != lastStyle {
+					dst = appendSGR(dst, cell.Style.Value())
+					lastStyle = cell.Style
+				}
+				if cell.Link != lastLink {
+					dst = appendOSC8(dst, cell.Link.Value())
+					lastLink = cell.Link
+				}
 			}
 			dst = utf8.AppendRune(dst, ch)
 		}

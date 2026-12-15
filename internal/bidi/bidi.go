@@ -60,6 +60,11 @@ type Scratch struct {
 	isoStack   []int
 }
 
+// VisualOrder returns the visual-to-logical index mapping from the most recent reorder call.
+func (s *Scratch) VisualOrder() []int {
+	return s.order
+}
+
 // IsASCIIBytes returns true if all bytes in b are < 0x80 using an 8-byte SWAR loop.
 func IsASCIIBytes(b []byte) bool {
 	i := 0
