@@ -38,8 +38,13 @@ type Parser struct {
 	oscBuf     []byte
 	SyncMode   bool // DEC 2026 synchronized output
 	G0Box      bool // G0 DEC Special Graphics
-	curStyle   unique.Handle[grid.Style]
-	curLink    unique.Handle[grid.Hyperlink]
+	curStyle     unique.Handle[grid.Style]
+	curLink      unique.Handle[grid.Hyperlink]
+	lastRune     rune
+	ScrollTop    int
+	ScrollBottom int
+	MarginLeft   int
+	MarginRight  int
 }
 
 // NewParser creates a Parser attached to g.
@@ -218,6 +223,7 @@ func (p *Parser) handleRune(r rune) {
 	if p.state == stateOSCString || p.state == stateDCSString {
 		return
 	}
+	p.lastRune = r
 	w := uint8(width.RuneWidth(r))
 	p.Grid.PutRune(r, w, p.curStyle, p.curLink)
 }
@@ -260,6 +266,53 @@ func (p *Parser) dispatchCSI(final byte) {
 	case 't':
 		// CSI 21 t (title query) dropped for security
 		return
+	case 'm':
+		// SGR (Select Graphic Rendition)
+		return
+	case 'b':
+		// REP (Repeat preceding graphic character)
+		count := p0
+		if count <= 0 {
+			count = 1
+		}
+		maxRep := p.Grid.Cols * p.Grid.Rows
+		if count > maxRep {
+			count = maxRep
+		}
+		if p.lastRune != 0 {
+			for i := 0; i < count; i++ {
+				p.handleRune(p.lastRune)
+			}
+		}
+	case 'r':
+		// DECSTBM (Set Top and Bottom Margins)
+		top, bottom := 1, p.Grid.Rows
+		if p.paramCount >= 1 && p.params[0] > 0 {
+			top = p.params[0]
+		}
+		if p.paramCount >= 2 && p.params[1] > 0 {
+			bottom = p.params[1]
+		}
+		if top < bottom && bottom <= p.Grid.Rows {
+			p.ScrollTop = top - 1
+			p.ScrollBottom = bottom - 1
+			p.Grid.CursorX = 0
+			p.Grid.CursorY = 0
+			p.Grid.PendingWrap = false
+		}
+	case 's':
+		// DECSLRM (Set Left and Right Margins)
+		left, right := 1, p.Grid.Cols
+		if p.paramCount >= 1 && p.params[0] > 0 {
+			left = p.params[0]
+		}
+		if p.paramCount >= 2 && p.params[1] > 0 {
+			right = p.params[1]
+		}
+		if left < right && right <= p.Grid.Cols {
+			p.MarginLeft = left - 1
+			p.MarginRight = right - 1
+		}
 	}
 }
 

@@ -65,8 +65,22 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 
 	sess := cfg.Session
 	if sess == nil {
-		sess = pty.NewMockSession(cols, rows)
-		_ = sess.Close()
+		var cmd string
+		var args []string
+		if len(cfg.Args) > 0 {
+			cmd = cfg.Args[0]
+			args = cfg.Args[1:]
+		}
+		var err error
+		sess, err = startSession(ctx, pty.Config{
+			Command: cmd,
+			Args:    args,
+			Cols:    cols,
+			Rows:    rows,
+		})
+		if err != nil {
+			return 1, err
+		}
 	}
 
 	g := grid.New(int(cols), int(rows))
