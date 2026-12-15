@@ -52,9 +52,6 @@ func TestBidiCharacterTestConformance(t *testing.T) {
 			t.Fatalf("line %d: paraLevel=%d, want %d (runes=%q)", total+1, gotPara, wantPara, fields[0])
 		}
 		total++
-		if total >= 5000 {
-			break
-		}
 	}
 	if err := sc.Err(); err != nil {
 		t.Fatalf("scan %s: %v", path, err)
@@ -114,9 +111,6 @@ func TestBidiTestConformance(t *testing.T) {
 			ReorderClasses(classes, DirRTL, &scr)
 		}
 		total++
-		if total >= 5000 {
-			break
-		}
 	}
 	if total == 0 {
 		t.Fatal("no vectors parsed from BidiTest.txt")

@@ -38,7 +38,7 @@ func TestParityTorture100(t *testing.T) {
 	for _, fx := range tf.Fixtures {
 		t.Run(fx.ID, func(t *testing.T) {
 			for _, c := range chunks {
-				gotVis := string(bytes.TrimRight(RunChunkedWithDir([]byte(fx.In), c, false, fx.Dir), "\n\x00 "))
+				gotVis := string(bytes.TrimRight(RunChunkedWithDirAndSize([]byte(fx.In), c, false, fx.Dir, fx.Cols, fx.Rows), "\n\x00 "))
 				wantVis := string(bytes.TrimRight([]byte(fx.WantVisual), "\n\x00 "))
 				if fx.WantVisual != "" && gotVis != wantVis {
 					t.Fatalf("chunk %d visual mismatch for %s:\ngot:  %q\nwant: %q", c, fx.ID, gotVis, wantVis)

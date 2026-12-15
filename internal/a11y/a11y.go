@@ -12,8 +12,7 @@ type State struct {
 	ForceColor   bool
 }
 
-// Detect returns the lazily-cached accessibility state via sync.OnceValue.
-var Detect = sync.OnceValue(func() State {
+func detectUncached() State {
 	_, noColor := os.LookupEnv("NO_COLOR")
 	forceColor := os.Getenv("CLICOLOR_FORCE") != "" && os.Getenv("CLICOLOR_FORCE") != "0"
 	sr := os.Getenv("BAYAN_A11Y") == "1" || detectScreenReaderOS()
@@ -22,4 +21,7 @@ var Detect = sync.OnceValue(func() State {
 		NoColor:      noColor,
 		ForceColor:   forceColor,
 	}
-})
+}
+
+// Detect returns the lazily-cached accessibility state via sync.OnceValue.
+var Detect = sync.OnceValue(detectUncached)

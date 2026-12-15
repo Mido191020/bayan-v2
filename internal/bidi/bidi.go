@@ -60,6 +60,11 @@ type Scratch struct {
 	isoStack   []int
 }
 
+// VisualOrder returns the visual-to-logical index mapping from the most recent reorder call.
+func (s *Scratch) VisualOrder() []int {
+	return s.order
+}
+
 // IsASCIIBytes returns true if all bytes in b are < 0x80 using an 8-byte SWAR loop.
 func IsASCIIBytes(b []byte) bool {
 	i := 0
@@ -654,6 +659,23 @@ func preserveClusters(runes []rune, order []int) {
 			order[i], order[i+1] = order[i+1], order[i]
 			i += 2
 			continue
+		}
+		// Keep combining marks (BidiNSM) after their base character in visual order:
+		// after reverseOrder, marks precede their base in order[i..j], so rotate base to front.
+		if ucd.LookupBidi(r) == ucd.BidiNSM {
+			j := i + 1
+			for j < len(order) && ucd.LookupBidi(runes[order[j]]) == ucd.BidiNSM {
+				j++
+			}
+			if j < len(order) {
+				// order[i..j-1] are marks, order[j] is base -> [base, marks...]
+				base := order[j]
+				copy(order[i+1:j+1], order[i:j])
+				order[i] = base
+				reverseOrder(order[i+1 : j+1])
+				i = j + 1
+				continue
+			}
 		}
 		i++
 	}

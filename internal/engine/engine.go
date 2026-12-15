@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Mido191020/bayan-v2/internal/a11y"
 	"github.com/Mido191020/bayan-v2/internal/grid"
@@ -123,18 +124,61 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 		}()
 	}
 
-	// G2: session -> vt -> grid -> render -> stdout
+	// G2: session -> vt -> grid -> render -> stdout (with 8ms coalesce / 16ms frame tick)
+	g2Done := make(chan struct{})
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		buf := make([]byte, 4096)
+		defer close(g2Done)
+
+		chunks := make(chan []byte, 16)
+		go func() {
+			defer close(chunks)
+			buf := make([]byte, 4096)
+			for {
+				n, err := sess.Read(buf)
+				if n > 0 {
+					cp := make([]byte, n)
+					copy(cp, buf[:n])
+					chunks <- cp
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+
 		var outBuf []byte
 		prevSync := false
+		dirty := false
+		var coalesceTimer *time.Timer
+		var coalesceC <-chan time.Time
+		frameTicker := time.NewTicker(render.FrameTick)
+		defer frameTicker.Stop()
+
+		flush := func() {
+			if !dirty || cfg.Stdout == nil {
+				return
+			}
+			outBuf = rnd.RenderANSI(g, outBuf)
+			if len(outBuf) > 0 {
+				_, _ = cfg.Stdout.Write(outBuf)
+			}
+			dirty = false
+		}
+
 		for {
-			n, err := sess.Read(buf)
-			if n > 0 {
+			select {
+			case chunk, ok := <-chunks:
+				if !ok {
+					if coalesceTimer != nil {
+						coalesceTimer.Stop()
+					}
+					flush()
+					return
+				}
 				wasAlt := g.AltActive
-				parser.Feed(buf[:n])
+				parser.Feed(chunk)
 				if parser.SyncMode != prevSync {
 					if parser.SyncMode {
 						rnd.BeginSyncUpdate()
@@ -144,18 +188,32 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 					prevSync = parser.SyncMode
 				}
 				if cfg.Stdout != nil {
-					if g.AltActive && wasAlt {
-						_, _ = cfg.Stdout.Write(buf[:n])
+					if g.AltActive || wasAlt {
+						_, _ = cfg.Stdout.Write(chunk)
+						dirty = false
 					} else {
-						outBuf = rnd.RenderANSI(g, outBuf)
-						if len(outBuf) > 0 {
-							_, _ = cfg.Stdout.Write(outBuf)
+						dirty = true
+						if coalesceTimer == nil {
+							coalesceTimer = time.NewTimer(render.CoalesceWindow)
+							coalesceC = coalesceTimer.C
+						} else {
+							coalesceTimer.Reset(render.CoalesceWindow)
 						}
 					}
 				}
-			}
-			if err != nil {
-				return
+			case <-coalesceC:
+				coalesceC = nil
+				coalesceTimer = nil
+				flush()
+			case <-frameTicker.C:
+				if dirty && !rnd.IsSyncActive() {
+					if coalesceTimer != nil {
+						coalesceTimer.Stop()
+						coalesceTimer = nil
+						coalesceC = nil
+					}
+					flush()
+				}
 			}
 		}
 	}()
@@ -174,8 +232,13 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 
 	code, err := sess.Wait()
 	close(done)
-	_ = sess.Close()
+	select {
+	case <-g2Done:
+	case <-time.After(200 * time.Millisecond):
+		_ = sess.Close()
+	}
 	wg.Wait()
+	_ = sess.Close()
 	return code, err
 }
 
@@ -225,4 +288,14 @@ func BuildDoctorReport(version string) DoctorReport {
 // MarshalDoctorJSON serializes the doctor report.
 func MarshalDoctorJSON(version string) ([]byte, error) {
 	return json.Marshal(BuildDoctorReport(version))
+}
+
+// GetTerminalSize returns the host terminal dimensions, defaulting to 80x24.
+func GetTerminalSize() (int, int) {
+	return pty.GetTerminalSize()
+}
+
+// EnableRawMode puts the host terminal into raw/VT mode and returns a restore function.
+func EnableRawMode() func() {
+	return pty.EnableRawMode()
 }
