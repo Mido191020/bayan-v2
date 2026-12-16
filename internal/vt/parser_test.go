@@ -41,6 +41,39 @@ func TestVTC1ALM(t *testing.T) {
 	}
 }
 
+func TestParserTerminalWGBidiInterop(t *testing.T) {
+	g := grid.New(80, 24)
+	p := NewParser(g)
+
+	// CSI 8 l -> ExplicitBidi = true (split 1-byte chunks)
+	for _, b := range []byte("\x1b[8l") {
+		p.Feed([]byte{b})
+	}
+	if !p.ExplicitBidi {
+		t.Fatal("expected ExplicitBidi=true after CSI 8 l")
+	}
+
+	// CSI 8 h -> ExplicitBidi = false
+	p.Feed([]byte("\x1b[8h"))
+	if p.ExplicitBidi {
+		t.Fatal("expected ExplicitBidi=false after CSI 8 h")
+	}
+
+	// CSI 1 SP k -> SCPDir = "ltr", CSI 2 SP k -> "rtl", CSI 0 SP k -> "auto"
+	p.Feed([]byte("\x1b[1 k"))
+	if p.SCPDir != "ltr" {
+		t.Fatalf("expected SCPDir=ltr, got %q", p.SCPDir)
+	}
+	p.Feed([]byte("\x1b[2 k"))
+	if p.SCPDir != "rtl" {
+		t.Fatalf("expected SCPDir=rtl, got %q", p.SCPDir)
+	}
+	p.Feed([]byte("\x1b[0 k"))
+	if p.SCPDir != "auto" {
+		t.Fatalf("expected SCPDir=auto, got %q", p.SCPDir)
+	}
+}
+
 func FuzzVTParser(f *testing.F) {
 	f.Add([]byte("\x1b[1;1H\xd8\xb3\xd9\x84\xd8\xa7\xd9\x85"))
 	f.Add([]byte("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"))

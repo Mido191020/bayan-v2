@@ -30,13 +30,15 @@ var bufPool = sync.Pool{
 
 // Renderer renders a Grid into ANSI/UTF-8 bytes using pooled *[]byte buffers.
 type Renderer struct {
-	A11yMode   bool
-	Dir        bidi.ParagraphDir
-	isolator   isolate.Isolator
-	bidiScr    bidi.Scratch
-	shapeScr   shaper.Scratch
-	rowBuf     []rune
-	sanBuf     []rune
+	A11yMode       bool
+	ExplicitBypass bool
+	Dir            bidi.ParagraphDir
+	isolator       isolate.Isolator
+	bidiScr        bidi.Scratch
+	shapeScr       shaper.Scratch
+	rowBuf         []rune
+	ctrlBuf        []rune
+	sanBuf         []rune
 	unshapeBuf []rune
 	visBuf     []rune
 	syncMu     sync.Mutex
@@ -183,11 +185,12 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		if len(r.rowBuf) == 0 {
 			continue
 		}
-		r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+		r.ctrlBuf = security.SanitizeControlRunes(r.rowBuf, r.ctrlBuf)
+		r.sanBuf = security.SanitizeRunes(r.ctrlBuf, r.sanBuf)
 		if isFenceRunes(r.sanBuf) {
 			_ = r.isolator.ProcessLine(string(r.sanBuf))
 		}
-		if r.A11yMode || bidi.IsASCIIRunes(r.sanBuf) {
+		if r.A11yMode || r.ExplicitBypass || bidi.IsASCIIRunes(r.sanBuf) {
 			rowBase := y * g.Cols
 			for x := 0; x < len(r.sanBuf) && x < g.Cols; x++ {
 				cell := g.Cells[rowBase+x]
