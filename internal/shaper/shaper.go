@@ -257,25 +257,63 @@ func joinsNext(runes []rune, idx int) bool {
 	return false
 }
 
+// UnshapeGlyphs recovers logical letters from Shape output before visual reordering.
+// Consecutive source indices after a ligature belong to marks on Lam. The gap
+// left by the collapsed Alef separates those from marks on Alef.
+func UnshapeGlyphs(in []ShapedGlyph, out []rune) []rune {
+	out = out[:0]
+	for i := 0; i < len(in); i++ {
+		g := in[i]
+		if g.Collapsed {
+			out = append(out, 'ل')
+			for i+1 < len(in) && in[i+1].SourceIdx == in[i].SourceIdx+1 {
+				i++
+				out = append(out, in[i].Rune)
+			}
+			out = append(out, ligatureAlef(g.Rune))
+		} else {
+			out = append(out, baseRune(g.Rune))
+		}
+	}
+	return out
+}
+
+func baseRune(r rune) rune {
+	if base, ok := reverseForms[r]; ok {
+		return base
+	}
+	return r
+}
+
+func ligatureAlef(r rune) rune {
+	switch r {
+	case 0xFEFB, 0xFEFC:
+		return 0x0627
+	case 0xFEF7, 0xFEF8:
+		return 0x0623
+	case 0xFEF9, 0xFEFA:
+		return 0x0625
+	case 0xFEF5, 0xFEF6:
+		return 0x0622
+	}
+	return 0
+}
+
 // UnshapePresentationForms maps Arabic Presentation Forms-B back to base codepoints.
+// Plain text loses which base carried marks following a Lam-Alef ligature.
+// Prefer marks on Lam. Use UnshapeGlyphs to retain the original positions.
 func UnshapePresentationForms(in []rune, out []rune) []rune {
 	out = out[:0]
-	for _, r := range in {
-		switch r {
-		case 0xFEFB, 0xFEFC:
-			out = append(out, 0x0644, 0x0627)
-		case 0xFEF7, 0xFEF8:
-			out = append(out, 0x0644, 0x0623)
-		case 0xFEF9, 0xFEFA:
-			out = append(out, 0x0644, 0x0625)
-		case 0xFEF5, 0xFEF6:
-			out = append(out, 0x0644, 0x0622)
-		default:
-			if base, ok := reverseForms[r]; ok {
-				out = append(out, base)
-			} else {
-				out = append(out, r)
+	for i := 0; i < len(in); i++ {
+		if alef := ligatureAlef(in[i]); alef != 0 {
+			out = append(out, 'ل')
+			for i+1 < len(in) && (ucd.LookupJoin(in[i+1]) == ucd.JoinT || ucd.LookupBidi(in[i+1]) == ucd.BidiNSM) {
+				i++
+				out = append(out, in[i])
 			}
+			out = append(out, alef)
+		} else {
+			out = append(out, baseRune(in[i]))
 		}
 	}
 	return out

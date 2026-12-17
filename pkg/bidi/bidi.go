@@ -2,6 +2,8 @@ package bidi
 
 import (
 	"io"
+	"strings"
+	"unicode/utf8"
 
 	ibidi "github.com/Mido191020/bayan-v2/internal/bidi"
 )
@@ -15,31 +17,133 @@ const (
 	DirRTL  = ibidi.DirRTL
 )
 
-// Reorder converts logical-order UTF-8 text into visual-order UTF-8 text.
+// Reorder converts logical UTF-8 text into visual order. Each line ending
+// and VT control delimits a text run and passes through unchanged.
 func Reorder(text string, dir ParagraphDir) string {
-	var scratch ibidi.Scratch
-	vis, _ := ibidi.ReorderLogicalToVisual([]rune(text), dir, &scratch)
-	return string(vis)
+	var out strings.Builder
+	f := NewFilterWriter(&out)
+	f.dir = dir
+	_, _ = f.Write([]byte(text))
+	_ = f.Flush()
+	return out.String()
 }
 
-type filterWriter struct {
+type tokenState uint8
+
+const (
+	textRun tokenState = iota
+	escape
+	intermediate
+	csi
+	controlString
+	stringEscape
+)
+
+// FilterWriter buffers logical text until a control or Flush. It is not
+// safe for concurrent use. A downstream error is sticky because partial
+// visual output cannot be mapped back to a logical input prefix.
+type FilterWriter struct {
 	w       io.Writer
 	scratch ibidi.Scratch
+	dir     ParagraphDir
+	buf     []byte
+	state   tokenState
+	osc     bool
+	err     error
 }
 
-// NewFilterWriter wraps w to reorder UTF-8 text written to it (useful for bubbletea/lipgloss).
-func NewFilterWriter(w io.Writer) io.Writer {
-	return &filterWriter{w: w}
+// NewFilterWriter wraps w. Call Flush after the last write, including when
+// the final line lacks a newline. Flush does not close or flush w itself.
+func NewFilterWriter(w io.Writer) *FilterWriter {
+	return &FilterWriter{w: w, dir: DirAuto}
 }
 
-func (f *filterWriter) Write(p []byte) (int, error) {
-	if ibidi.IsASCIIBytes(p) {
-		return f.w.Write(p)
+// Write reports logical bytes accepted, including the run that failed delivery.
+func (f *FilterWriter) Write(p []byte) (int, error) {
+	if f.err != nil {
+		return 0, f.err
 	}
-	vis, _ := ibidi.ReorderLogicalToVisual([]rune(string(p)), DirAuto, &f.scratch)
-	_, err := f.w.Write([]byte(string(vis)))
-	if err != nil {
-		return 0, err
+	for i, b := range p {
+		if f.state == textRun && (b < 0x20 || b == 0x7f) {
+			if err := f.Flush(); err != nil {
+				return i, err
+			}
+		}
+		f.buf = append(f.buf, b)
+		switch f.state {
+		case textRun:
+			switch {
+			case b == 0x1b:
+				f.state = escape
+			case b < 0x20 || b == 0x7f:
+				f.emit(f.buf)
+			case b == 0x85 || b == 0xa8 || b == 0xa9:
+				r, n := utf8.DecodeLastRune(f.buf)
+				if r == '\u0085' || r == '\u2028' || r == '\u2029' {
+					sep := f.buf[len(f.buf)-n:]
+					f.buf = f.buf[:len(f.buf)-n]
+					if err := f.Flush(); err != nil {
+						return i + 1, err
+					}
+					f.emit(sep)
+				}
+			}
+		case escape:
+			switch b {
+			case '[':
+				f.state = csi
+			case ']', 'P', 'X', '^', '_':
+				f.osc = b == ']'
+				f.state = controlString
+			default:
+				if b >= 0x20 && b <= 0x2f {
+					f.state = intermediate
+				} else {
+					f.emit(f.buf)
+				}
+			}
+		case intermediate, csi:
+			if b == 0x18 || b == 0x1a || (b >= 0x40 && b <= 0x7e) || (f.state == intermediate && b >= 0x30) {
+				f.emit(f.buf)
+			}
+		case controlString, stringEscape:
+			switch {
+			case (f.state == stringEscape && b == '\\') || (f.osc && b == 7) || b == 0x18 || b == 0x1a:
+				f.emit(f.buf)
+			case b == 0x1b:
+				f.state = stringEscape
+			default:
+				f.state = controlString
+			}
+		}
+		if f.err != nil {
+			return i + 1, f.err
+		}
 	}
 	return len(p), nil
+}
+
+// Flush ends the current run. Incomplete VT sequences pass through verbatim.
+// Invalid UTF-8 in text becomes U+FFFD, as in a Go string-to-rune conversion.
+func (f *FilterWriter) Flush() error {
+	if len(f.buf) == 0 || f.err != nil {
+		return f.err
+	}
+	if f.state != textRun || (f.dir != DirRTL && ibidi.IsASCIIBytes(f.buf)) {
+		f.emit(f.buf)
+	} else {
+		vis, _ := ibidi.ReorderLogicalToVisual([]rune(string(f.buf)), f.dir, &f.scratch)
+		f.emit([]byte(string(vis)))
+	}
+	return f.err
+}
+
+func (f *FilterWriter) emit(p []byte) {
+	n, err := f.w.Write(p)
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	f.err = err
+	f.buf = f.buf[:0]
+	f.state = textRun
 }

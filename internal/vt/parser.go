@@ -539,28 +539,7 @@ func (p *Parser) dispatchCSI(final byte) {
 	case 'K': // EL
 		p.Grid.EraseInLine(p0)
 	case 'L': // IL (Insert Lines)
-		if p.Grid.CursorY < p.Grid.TopMargin || p.Grid.CursorY > p.Grid.BotMargin {
-			return
-		}
-		oldTop := p.Grid.TopMargin
-		p.Grid.TopMargin = p.Grid.CursorY
-		// Shift lines down within [CursorY, BotMargin]
-		bot := p.Grid.BotMargin
-		if bot >= p.Grid.Rows {
-			bot = p.Grid.Rows - 1
-		}
-		for k := 0; k < n; k++ {
-			for r := bot; r > p.Grid.CursorY; r-- {
-				copy(p.Grid.Cells[r*p.Grid.Cols:(r+1)*p.Grid.Cols], p.Grid.Cells[(r-1)*p.Grid.Cols:r*p.Grid.Cols])
-				p.Grid.MarkDirty(r)
-			}
-			row := p.Grid.Cells[p.Grid.CursorY*p.Grid.Cols : (p.Grid.CursorY+1)*p.Grid.Cols]
-			for i := range row {
-				row[i] = grid.Cell{}
-			}
-			p.Grid.MarkDirty(p.Grid.CursorY)
-		}
-		p.Grid.TopMargin = oldTop
+		p.Grid.InsertLines(n)
 	case 'M': // DL (Delete Lines)
 		if p.Grid.CursorY < p.Grid.TopMargin || p.Grid.CursorY > p.Grid.BotMargin {
 			return

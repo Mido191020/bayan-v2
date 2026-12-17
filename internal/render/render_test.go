@@ -74,7 +74,7 @@ func TestRenderANSIMidRowSGRAndOSC8Arabic(t *testing.T) {
 	lk1 := unique.Make(grid.Hyperlink{})
 	lk2 := unique.Make(grid.Hyperlink{URI: "https://example.com"})
 
-	word1 := []rune{0x0645, 0x0631} // مر
+	word1 := []rune{0x0645, 0x0631}         // مر
 	word2 := []rune{0x062d, 0x0628, 0x0627} // حبا
 	for _, r := range word1 {
 		g.PutRune(r, 1, st1, lk1)

@@ -527,32 +527,19 @@ func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uin
 		}
 	}
 
-	// W5: ET adjacent to EN -> EN
-	for k := 0; k < m; k++ {
-		if classes[idx[k]] == ucd.BidiET {
-			hasEN := false
-			for l := k - 1; l >= 0; l-- {
-				if classes[idx[l]] == ucd.BidiET {
-					continue
-				}
-				if classes[idx[l]] == ucd.BidiEN {
-					hasEN = true
-				}
-				break
-			}
-			if !hasEN {
-				for r := k + 1; r < m; r++ {
-					if classes[idx[r]] == ucd.BidiET {
-						continue
-					}
-					if classes[idx[r]] == ucd.BidiEN {
-						hasEN = true
-					}
-					break
-				}
-			}
-			if hasEN {
-				classes[idx[k]] = ucd.BidiEN
+	// W5: visit each maximal ET span once, including spans across isolate boundaries.
+	for k := 0; k < m; {
+		if classes[idx[k]] != ucd.BidiET {
+			k++
+			continue
+		}
+		start := k
+		for k < m && classes[idx[k]] == ucd.BidiET {
+			k++
+		}
+		if (start > 0 && classes[idx[start-1]] == ucd.BidiEN) || (k < m && classes[idx[k]] == ucd.BidiEN) {
+			for _, p := range idx[start:k] {
+				classes[p] = ucd.BidiEN
 			}
 		}
 	}

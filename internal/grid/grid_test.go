@@ -36,3 +36,33 @@ func TestPendingWrapAndAltScreen(t *testing.T) {
 		t.Fatal("expected AltActive=false")
 	}
 }
+
+func TestMarkLifecycle(t *testing.T) {
+	g := New(3, 2)
+	st, lk := unique.Make(Style{}), unique.Make(Hyperlink{})
+	g.PutRune('ب', 1, st, lk)
+	g.PutRune('\u064e', 0, st, lk)
+	check := func(y int, want string) {
+		t.Helper()
+		if got := string(g.RowRunes(y, nil)); got != want {
+			t.Fatalf("row %d got %q want %q", y, got, want)
+		}
+	}
+	g.InsertLines(1)
+	check(0, "")
+	check(1, "بَ")
+	g.ScrollUp(1)
+	check(0, "بَ")
+	g.EnterAltScreen()
+	g.PutRune('A', 1, st, lk)
+	g.PutRune('\u0301', 0, st, lk)
+	g.Resize(2, 3)
+	check(0, "A\u0301")
+	g.ExitAltScreen()
+	check(0, "بَ")
+	check(2, "")
+	g.EraseInDisplay(2)
+	g.CursorX = 1
+	g.PutRune('B', 1, st, lk)
+	check(0, " B")
+}
