@@ -40,10 +40,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Go 1.24
+      - name: Setup Go 1.26
         uses: actions/setup-go@d35c59abb061a4a6b38e8c5600a4981c1545941c # v5.5.0
         with:
-          go-version: "1.24"
+          go-version: "1.26"
           cache: true
 
       - name: Install Syft SBOM generator

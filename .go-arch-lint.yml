@@ -67,6 +67,7 @@ deps:
   grid:
     mayDependOn:
       - width
+      - security
   isolate:
     mayDependOn:
       - width
@@ -95,6 +96,8 @@ deps:
     canUse:
       - x-sys
   engine:
+    canUse:
+      - x-sys
     mayDependOn:
       - a11y
       - bidi
@@ -126,3 +129,6 @@ deps:
       - bidi
       - shaper
       - ucd
+      - isolate
+      - security
+      - width
