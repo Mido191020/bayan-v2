@@ -209,7 +209,7 @@ func (g *Grid) lineFeed() {
 func (g *Grid) NewLine() {
 	g.PendingWrap = false
 	g.lineFeed()
-	g.wraps[g.CursorY] = 0
+	g.breakWrap(g.CursorY)
 }
 
 // CarriageReturn moves cursor to LeftMargin (CR).
@@ -426,7 +426,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 	case 0:
 		g.EraseInLine(0)
 		for r := g.CursorY + 1; r < g.Rows; r++ {
-			g.wraps[r] = 0
+			g.breakWrap(r)
 			g.marks[r] = nil
 			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
 			for i := range row {
@@ -436,7 +436,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 		}
 	case 1:
 		for r := 0; r < g.CursorY; r++ {
-			g.wraps[r] = 0
+			g.breakWrap(r)
 			g.marks[r] = nil
 			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
 			for i := range row {
@@ -469,7 +469,7 @@ func (g *Grid) EraseInLine(mode int) {
 	}
 	row := g.Cells[g.CursorY*g.Cols : (g.CursorY+1)*g.Cols]
 	if mode == 1 || mode == 2 || (mode == 0 && g.CursorX == 0) {
-		g.wraps[g.CursorY] = 0
+		g.breakWrap(g.CursorY)
 		delete(g.marks[g.CursorY], leadingControls)
 	}
 	switch mode {

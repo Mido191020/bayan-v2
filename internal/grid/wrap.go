@@ -12,6 +12,9 @@ func (g *Grid) softWrap() {
 	if depth < maximumBidiParagraphRows {
 		depth++
 	}
+	if g.wraps[g.CursorY] != depth {
+		g.breakWrap(g.CursorY)
+	}
 	g.wraps[g.CursorY] = depth
 	if depth != maximumBidiParagraphRows {
 		return
@@ -40,4 +43,20 @@ func (g *Grid) ParagraphStart(y int) int {
 		}
 	}
 	return y - n
+}
+
+// A hard break invalidates every continuation that inherited the old
+// direction. A saturated paragraph is already rendered row by row.
+func (g *Grid) breakWrap(y int) {
+	depth := g.wraps[y]
+	g.wraps[y] = 0
+	if depth == 0 || depth == maximumBidiParagraphRows {
+		return
+	}
+	g.MarkDirty(y)
+	for y++; y < g.Rows && g.wraps[y] == depth+1 && g.wraps[y] < maximumBidiParagraphRows; y++ {
+		depth++
+		g.wraps[y] = 0
+		g.MarkDirty(y)
+	}
 }

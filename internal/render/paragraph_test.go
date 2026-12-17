@@ -78,3 +78,26 @@ func TestWrappedParagraphFlood(t *testing.T) {
 		t.Fatalf("rendered beyond visible rows: %d bytes", len(got))
 	}
 }
+
+func TestBreakingWrappedParagraph(t *testing.T) {
+	for _, erase := range []bool{false, true} {
+		g := grid.New(4, 3)
+		st, lk := unique.Make(grid.Style{}), unique.Make(grid.Hyperlink{})
+		for _, ch := range "abcdאב Aאב A" {
+			g.PutRune(ch, 1, st, lk)
+		}
+		r := new(Renderer)
+		r.RenderANSI(g, nil)
+		g.CarriageReturn()
+		if erase {
+			g.CursorY = 1
+			g.EraseInLine(2)
+		} else {
+			g.CursorY = 0
+			g.NewLine()
+		}
+		if got := string(r.RenderANSI(g, nil)); !strings.Contains(got, "\x1b[3;1H") || !strings.Contains(got, "A בא") {
+			t.Errorf("erase %t: %q", erase, got)
+		}
+	}
+}

@@ -192,7 +192,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		return dst
 	}
 	var paragraph paragraphDirection
-	var state ansiState
+	state := ansiState{cells: g.Cells}
 	if g.CloseLink {
 		dst = appendOSC8(dst, grid.Hyperlink{})
 		g.CloseLink = false
@@ -214,6 +214,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			for x, ch := range r.sanBuf {
 				dst = state.appendRune(dst, row, r.columns, x, ch)
 			}
+			dst = state.endRow(dst)
 			continue
 		}
 		dst = r.appendVisualRow(dst, row, &state, paragraph.forRow(g, y, r))
@@ -246,9 +247,36 @@ func (r *Renderer) prepareRow(g *grid.Grid, y int) bool {
 }
 
 type ansiState struct {
+	reserved  map[string]bool
+	generated map[uint64]string
 	fragments map[uint64]int
 	style     unique.Handle[grid.Style]
 	link      unique.Handle[grid.Hyperlink]
+	cells     []grid.Cell
+}
+
+// Index explicit IDs only when a split actually needs a generated ID.
+// Include clean rows so partial repaints make the same choice.
+func (state *ansiState) fragmentID(span uint64) string {
+	if id := state.generated[span]; id != "" {
+		return id
+	}
+	if state.reserved == nil {
+		state.generated = make(map[uint64]string)
+		state.reserved = make(map[string]bool)
+		for _, cell := range state.cells {
+			if id := valueOrZero(cell.Link).ID; id != "" {
+				state.reserved[id] = true
+			}
+		}
+	}
+	base := "b" + strconv.FormatUint(span, 36)
+	id := base
+	for n := 1; state.reserved[id]; n++ {
+		id = base + "-" + strconv.Itoa(n)
+	}
+	state.generated[span] = id
+	return id
 }
 
 func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src int, ch rune) []byte {
@@ -261,7 +289,7 @@ func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src 
 		if cell.Link != state.link {
 			lk := valueOrZero(cell.Link)
 			if lk.Span != 0 && state.fragments[lk.Span] > 0 {
-				lk.ID = "b" + strconv.FormatUint(lk.Span, 36)
+				lk.ID = state.fragmentID(lk.Span)
 			}
 			dst = appendOSC8(dst, lk)
 			state.link = cell.Link
@@ -293,11 +321,16 @@ func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState
 			dst = state.appendRune(dst, row, r.columns, visualSource(vIdx, glyphs, order), ch)
 		}
 	}
+	dst = state.endRow(dst)
+	clear(state.fragments)
+	return dst
+}
+
+func (state *ansiState) endRow(dst []byte) []byte {
 	if valueOrZero(state.link).URI != "" {
 		dst = appendOSC8(dst, grid.Hyperlink{})
 		state.link = unique.Handle[grid.Hyperlink]{}
 	}
-	clear(state.fragments)
 	return dst
 }
 

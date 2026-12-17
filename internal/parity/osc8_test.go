@@ -70,3 +70,23 @@ func TestOSC8Bounds(t *testing.T) {
 		}
 	}
 }
+
+func TestOSC8ContinuationAndClientID(t *testing.T) {
+	const open = "\x1b]8;;https://a\a"
+	const closeLink = "\x1b]8;;\a"
+	for _, prefix := range []string{open + "xxxx", "\x1b]8;id=b1;https://a\axxxx" + closeLink + open} {
+		g := grid.New(4, 2)
+		vt.NewParser(g).Feed([]byte(prefix + "Aא" + closeLink + "ב"))
+		out := string(new(render.Renderer).RenderANSI(g, nil))
+		_, second, _ := strings.Cut(out, "\x1b[2;1H")
+		parts := strings.Split(second, "\x1b]8;id=")
+		if len(parts) != 3 {
+			t.Errorf("missing fragment %q", out)
+			continue
+		}
+		id, _, _ := strings.Cut(parts[1], ";")
+		if id == "" || !strings.HasPrefix(parts[2], id+";") || strings.Contains(prefix, "id="+id+";") {
+			t.Errorf("wrong generated ID %q", out)
+		}
+	}
+}
