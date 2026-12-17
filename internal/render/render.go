@@ -195,11 +195,11 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			for x := 0; x < len(r.sanBuf) && x < g.Cols; x++ {
 				cell := g.Cells[rowBase+x]
 				if cell.Style != lastStyle {
-					dst = appendSGR(dst, cell.Style.Value())
+					dst = appendSGR(dst, valueOrZero(cell.Style))
 					lastStyle = cell.Style
 				}
 				if cell.Link != lastLink {
-					dst = appendOSC8(dst, cell.Link.Value())
+					dst = appendOSC8(dst, valueOrZero(cell.Link))
 					lastLink = cell.Link
 				}
 				dst = utf8.AppendRune(dst, r.sanBuf[x])
@@ -211,11 +211,11 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			for x := 0; x < len(r.sanBuf) && x < g.Cols; x++ {
 				cell := g.Cells[rowBase+x]
 				if cell.Style != lastStyle {
-					dst = appendSGR(dst, cell.Style.Value())
+					dst = appendSGR(dst, valueOrZero(cell.Style))
 					lastStyle = cell.Style
 				}
 				if cell.Link != lastLink {
-					dst = appendOSC8(dst, cell.Link.Value())
+					dst = appendOSC8(dst, valueOrZero(cell.Link))
 					lastLink = cell.Link
 				}
 				dst = utf8.AppendRune(dst, r.sanBuf[x])
@@ -244,11 +244,11 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			if srcIdx >= 0 && srcIdx < g.Cols {
 				cell := g.Cells[rowBase+srcIdx]
 				if cell.Style != lastStyle {
-					dst = appendSGR(dst, cell.Style.Value())
+					dst = appendSGR(dst, valueOrZero(cell.Style))
 					lastStyle = cell.Style
 				}
 				if cell.Link != lastLink {
-					dst = appendOSC8(dst, cell.Link.Value())
+					dst = appendOSC8(dst, valueOrZero(cell.Link))
 					lastLink = cell.Link
 				}
 			}
@@ -263,6 +263,15 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		dst = append(dst, "\x1b[0m"...)
 	}
 	return dst
+}
+
+// Unwritten grid cells have zero handles, which represent the default style and no link.
+func valueOrZero[T comparable](h unique.Handle[T]) T {
+	if h == (unique.Handle[T]{}) {
+		var zero T
+		return zero
+	}
+	return h.Value()
 }
 
 func appendSGR(dst []byte, st grid.Style) []byte {

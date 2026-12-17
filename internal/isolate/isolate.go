@@ -113,14 +113,28 @@ func PreIsolate(line string) string {
 	}
 	var b strings.Builder
 	b.Grow(len(line) + 16)
+	// Keep adjacent command arguments in one LTR span. Separate isolates
+	// would be reordered as independent neutrals in an RTL paragraph.
+	written := 0
+	writeToken := func(start, end int) {
+		if written > 0 && line[written:start] == " " {
+			b.WriteByte(' ')
+		} else {
+			if written > 0 {
+				b.WriteRune(PDI)
+			}
+			b.WriteString(line[written:start])
+			b.WriteRune(LRI)
+		}
+		b.WriteString(line[start:end])
+		written = end
+	}
 	i := 0
 	for i < len(line) {
 		if line[i] == '`' {
 			end := strings.IndexByte(line[i+1:], '`')
 			if end >= 0 {
-				b.WriteRune(LRI)
-				b.WriteString(line[i : i+1+end+1])
-				b.WriteRune(PDI)
+				writeToken(i, i+end+2)
 				i += end + 2
 				continue
 			}
@@ -130,9 +144,7 @@ func PreIsolate(line string) string {
 			for end < len(line) && !isTokenEnd(line[end]) {
 				end++
 			}
-			b.WriteRune(LRI)
-			b.WriteString(line[i:end])
-			b.WriteRune(PDI)
+			writeToken(i, end)
 			i = end
 			continue
 		}
@@ -144,9 +156,7 @@ func PreIsolate(line string) string {
 			for end < len(line) && !isTokenEnd(line[end]) {
 				end++
 			}
-			b.WriteRune(LRI)
-			b.WriteString(line[i:end])
-			b.WriteRune(PDI)
+			writeToken(i, end)
 			i = end
 			continue
 		}
@@ -156,23 +166,23 @@ func PreIsolate(line string) string {
 			for end < len(line) && !isTokenEnd(line[end]) {
 				end++
 			}
-			b.WriteRune(LRI)
-			b.WriteString(line[i:end])
-			b.WriteRune(PDI)
+			writeToken(i, end)
 			i = end
 			continue
 		}
 		// ISO date (YYYY-MM-DD)
 		if atBoundary && isISODate(line[i:]) {
 			end := i + 10
-			b.WriteRune(LRI)
-			b.WriteString(line[i:end])
-			b.WriteRune(PDI)
+			writeToken(i, end)
 			i = end
 			continue
 		}
-		b.WriteByte(line[i])
 		i++
 	}
+	if written == 0 {
+		return line
+	}
+	b.WriteRune(PDI)
+	b.WriteString(line[written:])
 	return b.String()
 }

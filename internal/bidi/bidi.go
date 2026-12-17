@@ -2,6 +2,7 @@ package bidi
 
 import (
 	"encoding/binary"
+	"slices"
 
 	"github.com/Mido191020/bayan-v2/internal/ucd"
 )
@@ -46,21 +47,22 @@ type bracketStackEntry struct {
 
 // Scratch holds reusable buffers for zero-alloc BiDi reordering.
 type Scratch struct {
-	classes    []ucd.BidiClass
-	origClass  []ucd.BidiClass
-	levels     []uint8
-	order      []int
-	visual     []rune
-	runIdx     []int
-	runTypes   []ucd.BidiClass
-	stack      [MaxDepth + 2]statusEntry
-	bStack     [MaxBracketDepth]bracketStackEntry
-	bPairs     []bracketPair
-	isoMatch   []int
-	isoStack   []int
+	classes   []ucd.BidiClass
+	origClass []ucd.BidiClass
+	levels    []uint8
+	order     []int
+	visual    []rune
+	runIdx    []int
+
+	stack    [MaxDepth + 2]statusEntry
+	bStack   [MaxBracketDepth]bracketStackEntry
+	bPairs   []bracketPair
+	isoMatch []int
+	isoStack []int
 }
 
 // VisualOrder returns the visual-to-logical index mapping from the most recent reorder call.
+// The slice belongs to Scratch. Treat it as read-only until the next call.
 func (s *Scratch) VisualOrder() []int {
 	return s.order
 }
@@ -85,7 +87,7 @@ func IsASCIIBytes(b []byte) bool {
 // IsASCIIRunes returns true if all runes in r are < 0x80.
 func IsASCIIRunes(r []rune) bool {
 	for _, ch := range r {
-		if ch < 0 || ch >= 0x80 {
+		if uint32(ch) >= 0x80 {
 			return false
 		}
 	}
@@ -106,10 +108,12 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, scr *Scratch) ([]r
 		scr = &Scratch{}
 	}
 	n := len(logical)
-	if n == 0 {
-		return scr.visual[:0], 0
-	}
-	if dir != DirRTL && IsASCIIRunes(logical) {
+	if n == 0 || (dir != DirRTL && IsASCIIRunes(logical)) {
+		order := growSlice(scr.order, n)
+		for i := range order {
+			order[i] = i
+		}
+		scr.order = order
 		scr.visual = growSlice(scr.visual, n)
 		copy(scr.visual, logical)
 		return scr.visual, 0
@@ -121,6 +125,17 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, scr *Scratch) ([]r
 	}
 
 	levels, order, paraLevel := reorderWithClasses(logical, scr.classes, dir, scr)
+	// L3: restore clusters only within reversed logical spans.
+	for start := 0; start < n; {
+		end := start + 1
+		for end < n && order[end] == order[end-1]-1 {
+			end++
+		}
+		if end-start > 1 {
+			preserveClusters(logical, order[start:end])
+		}
+		start = end
+	}
 	scr.visual = growSlice(scr.visual, n)
 	for vIdx, lIdx := range order {
 		ch := logical[lIdx]
@@ -142,7 +157,9 @@ func ReorderClasses(classes []ucd.BidiClass, dir ParagraphDir, scr *Scratch) ([]
 	}
 	n := len(classes)
 	if n == 0 {
-		return scr.levels[:0], scr.order[:0], 0
+		scr.order = scr.order[:0]
+		scr.levels = scr.levels[:0]
+		return scr.levels, scr.order, 0
 	}
 	scr.classes = growSlice(scr.classes, n)
 	copy(scr.classes, classes)
@@ -155,9 +172,6 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 	copy(scr.origClass, classes)
 	scr.levels = growSlice(scr.levels, n)
 	scr.order = growSlice(scr.order, n)
-	for i := 0; i < n; i++ {
-		scr.order[i] = i
-	}
 
 	// P2-P3: Determine paragraph embedding level (skipping isolate scopes).
 	paraLevel := resolveParagraphLevel(classes, dir)
@@ -283,7 +297,7 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 		}
 	}
 
-	// X10: Process isolating run sequences (simplified per-level-run with sos/eos, W1-W7, N0-N2, I1-I2).
+	// X10: Process isolating run sequences (sos/eos, W1-W7, N0-N2, I1-I2).
 	resolveRuns(runes, classes, scr.origClass, scr.levels, paraLevel, scr)
 
 	// L1: Reset whitespace/separators at end of line and before B/S.
@@ -309,6 +323,15 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 		}
 	}
 
+	// Retain X9 controls for the terminal index map without splitting L2 spans.
+	previous := paraLevel
+	for i, c := range scr.origClass {
+		scr.order[i] = i
+		if isExplicitOrBN(c) {
+			scr.levels[i] = previous
+		}
+		previous = scr.levels[i]
+	}
 	// L2: Reverse contiguous sequences at each level >= maxLevel down to minOddLevel.
 	var maxLevel uint8
 	minOdd := uint8(255)
@@ -330,9 +353,7 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 						i++
 					}
 					reverseOrder(scr.order[start:i])
-					if runes != nil {
-						preserveClusters(runes, scr.order[start:i])
-					}
+
 				} else {
 					i++
 				}
@@ -384,37 +405,71 @@ func levelDir(lv uint8) ucd.BidiClass {
 }
 
 func resolveRuns(runes []rune, classes, origClass []ucd.BidiClass, levels []uint8, paraLevel uint8, scr *Scratch) {
-	n := len(classes)
-	i := 0
-	for i < n {
-		if isExplicitOrBN(origClass[i]) {
-			i++
+	// X9: temporarily use order as the logical list of retained positions.
+	active := scr.order[:0]
+	for i, c := range origClass {
+		if isExplicitOrBN(c) {
 			continue
 		}
-		lv := levels[i]
-		scr.runIdx = scr.runIdx[:0]
-		j := i
-		for j < n && levels[j] == lv {
-			if !isExplicitOrBN(origClass[j]) {
-				scr.runIdx = append(scr.runIdx, j)
-			}
-			j++
+		if c == ucd.BidiPDI && scr.isoMatch[i] >= 0 {
+			// Map the opener to its matching PDI's position in the compact list.
+			scr.isoMatch[scr.isoMatch[i]] = len(active)
 		}
-		if len(scr.runIdx) > 0 {
-			prevLv := paraLevel
-			if i > 0 {
-				prevLv = levels[i-1]
-			}
-			nextLv := paraLevel
-			if j < n {
-				nextLv = levels[j]
-			}
-			sos := levelDir(maxU8(lv, prevLv))
-			eos := levelDir(maxU8(lv, nextLv))
-			resolveRunSequence(runes, classes, scr.runIdx, lv, sos, eos, scr)
-		}
-		i = j
+		active = append(active, i)
 	}
+	for start, first := range active {
+		lv := levels[first]
+		if start > 0 && levels[active[start-1]] == lv {
+			continue
+		}
+		// A run starting at a matched PDI continues its opener's sequence.
+		if origClass[first] == ucd.BidiPDI && scr.isoMatch[first] >= 0 {
+			continue
+		}
+		prev := paraLevel
+		if start > 0 {
+			prev = levels[active[start-1]]
+		}
+		scr.runIdx = scr.runIdx[:0]
+		end := start
+		for {
+			for end < len(active) && levels[active[end]] == lv {
+				scr.runIdx = append(scr.runIdx, active[end])
+				end++
+			}
+			last := active[end-1]
+			if !isIsolateStart(origClass[last]) || scr.isoMatch[last] < 0 {
+				break
+			}
+			end = scr.isoMatch[last]
+		}
+		next := paraLevel
+		if end < len(active) && !isIsolateStart(origClass[active[end-1]]) {
+			next = levels[active[end]]
+		}
+		resolveRunSequence(runes, classes, scr.runIdx, lv, levelDir(maxU8(lv, prev)), levelDir(maxU8(lv, next)), scr)
+	}
+	// Keep explicit levels intact until all sequence boundaries have been read.
+	// I1-I2: Implicit levels
+	for _, p := range active {
+		lv := levels[p]
+		c := classes[p]
+		if lv%2 == 0 {
+			if c == ucd.BidiR {
+				scr.levels[p] = lv + 1
+			} else if c == ucd.BidiAN || c == ucd.BidiEN {
+				scr.levels[p] = lv + 2
+			}
+		} else {
+			if c == ucd.BidiL || c == ucd.BidiEN || c == ucd.BidiAN {
+				scr.levels[p] = lv + 1
+			}
+		}
+	}
+}
+
+func isIsolateStart(c ucd.BidiClass) bool {
+	return c == ucd.BidiLRI || c == ucd.BidiRLI || c == ucd.BidiFSI
 }
 
 func maxU8(a, b uint8) uint8 {
@@ -555,22 +610,14 @@ func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uin
 		k = end - 1
 	}
 
-	// I1-I2: Implicit levels
-	for k := 0; k < m; k++ {
-		p := idx[k]
-		c := classes[p]
-		if lv%2 == 0 {
-			if c == ucd.BidiR {
-				scr.levels[p] = lv + 1
-			} else if c == ucd.BidiAN || c == ucd.BidiEN {
-				scr.levels[p] = lv + 2
-			}
-		} else {
-			if c == ucd.BidiL || c == ucd.BidiEN || c == ucd.BidiAN {
-				scr.levels[p] = lv + 1
-			}
-		}
+}
+
+// BD16 treats the two canonically equivalent closing angle brackets alike.
+func canonicalClose(r rune) rune {
+	if r == 0x232A {
+		return 0x3009
 	}
+	return r
 }
 
 func resolveBrackets(runes []rune, classes []ucd.BidiClass, idx []int, lv uint8, sos ucd.BidiClass, scr *Scratch) {
@@ -589,7 +636,7 @@ func resolveBrackets(runes []rune, classes []ucd.BidiClass, idx []int, lv uint8,
 			bsp++
 		} else if bt == ucd.BracketClose {
 			for s := bsp - 1; s >= 0; s-- {
-				if scr.bStack[s].paired == runes[p] || scr.bStack[s].paired == paired {
+				if canonicalClose(scr.bStack[s].paired) == canonicalClose(runes[p]) {
 					scr.bPairs = append(scr.bPairs, bracketPair{openIdx: scr.bStack[s].idx, closeIdx: k})
 					bsp = s
 					break
@@ -602,6 +649,8 @@ func resolveBrackets(runes []rune, classes []ucd.BidiClass, idx []int, lv uint8,
 	if embedDir == ucd.BidiR {
 		oppDir = ucd.BidiL
 	}
+	// N0 resolves outer pairs first, in opening-position order.
+	slices.SortFunc(scr.bPairs, func(a, b bracketPair) int { return a.openIdx - b.openIdx })
 	for _, bp := range scr.bPairs {
 		foundEmbed := false
 		foundOpp := false
@@ -629,6 +678,13 @@ func resolveBrackets(runes []rune, classes []ucd.BidiClass, idx []int, lv uint8,
 			}
 			classes[idx[bp.openIdx]] = ctx
 			classes[idx[bp.closeIdx]] = ctx
+		} else {
+			continue
+		}
+		for _, pos := range [...]int{bp.openIdx, bp.closeIdx} {
+			for k := pos + 1; k < len(idx) && scr.origClass[idx[k]] == ucd.BidiNSM; k++ {
+				classes[idx[k]] = classes[idx[pos]]
+			}
 		}
 	}
 }
@@ -642,7 +698,7 @@ func strongForNeutral(c ucd.BidiClass) ucd.BidiClass {
 	if c == ucd.BidiEN || c == ucd.BidiAN || c == ucd.BidiR {
 		return ucd.BidiR
 	}
-	return ucd.BidiL
+	return c
 }
 
 func reverseOrder(s []int) {
