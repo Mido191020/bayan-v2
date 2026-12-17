@@ -1,6 +1,8 @@
 package bidi
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -53,4 +55,18 @@ func FuzzBidi(f *testing.F) {
 			t.Fatalf("length mismatch: %d != %d", len(vis), len(r))
 		}
 	})
+}
+
+func BenchmarkEuropeanTerminators(b *testing.B) {
+	for _, suffix := range []string{"", "1"} {
+		for n := 1024; n <= 8192; n *= 2 {
+			input := []rune("א" + strings.Repeat("$", n) + suffix)
+			b.Run(fmt.Sprintf("digit=%t/n=%d", suffix != "", n), func(b *testing.B) {
+				var s Scratch
+				for b.Loop() {
+					ReorderLogicalToVisual(input, DirAuto, &s)
+				}
+			})
+		}
+	}
 }

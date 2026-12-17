@@ -1,6 +1,7 @@
 package render
 
 import (
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -30,21 +31,22 @@ var bufPool = sync.Pool{
 
 // Renderer renders a Grid into ANSI/UTF-8 bytes using pooled *[]byte buffers.
 type Renderer struct {
+	syncTimer      *time.Timer
+	OnSyncEnd      func()
+	rowBuf         []rune
+	columns        []int
+	ctrlBuf        []rune
+	sanBuf         []rune
+	unshapeBuf     []rune
+	visBuf         []rune
+	shapeScr       shaper.Scratch
+	bidiScr        bidi.Scratch
+	isolator       isolate.Isolator
+	syncMu         sync.Mutex
 	A11yMode       bool
 	ExplicitBypass bool
 	Dir            bidi.ParagraphDir
-	isolator       isolate.Isolator
-	bidiScr        bidi.Scratch
-	shapeScr       shaper.Scratch
-	rowBuf         []rune
-	ctrlBuf        []rune
-	sanBuf         []rune
-	unshapeBuf []rune
-	visBuf     []rune
-	syncMu     sync.Mutex
-	syncActive bool
-	syncTimer  *time.Timer
-	OnSyncEnd  func()
+	syncActive     bool
 }
 
 // SetDir sets the paragraph direction from "ltr", "rtl", or "auto".
@@ -165,6 +167,23 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 	return dst
 }
 
+// Sanitization only deletes runes and appends balancing controls.
+// Compact source columns in place. Synthetic controls have no cell.
+func sanitizedColumns(cols []int, row, clean []rune) []int {
+	src := 0
+	for i, ch := range clean {
+		for src < len(row) && row[src] != ch {
+			src++
+		}
+		if src == len(row) {
+			return cols[:i]
+		}
+		cols[i] = cols[src]
+		src++
+	}
+	return cols[:len(clean)]
+}
+
 // RenderANSI emits differential ANSI sequences for dirty rows in g, honoring DEC 2026 sync mode.
 func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	dst = dst[:0]
@@ -181,48 +200,52 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		dst = strconv.AppendInt(dst, int64(y+1), 10)
 		dst = append(dst, ";1H\x1b[0K"...)
 
-		r.rowBuf = g.RowRunes(y, r.rowBuf)
+		if r.columns == nil {
+			r.columns = make([]int, 0, g.Cols)
+		}
+		r.rowBuf, r.columns = g.RowRunesWithColumns(y, r.rowBuf, r.columns)
 		if len(r.rowBuf) == 0 {
 			continue
 		}
 		r.ctrlBuf = security.SanitizeControlRunes(r.rowBuf, r.ctrlBuf)
 		r.sanBuf = security.SanitizeRunes(r.ctrlBuf, r.sanBuf)
+		r.columns = sanitizedColumns(r.columns, r.rowBuf, r.sanBuf)
 		if isFenceRunes(r.sanBuf) {
 			_ = r.isolator.ProcessLine(string(r.sanBuf))
 		}
-		if r.A11yMode || r.ExplicitBypass || bidi.IsASCIIRunes(r.sanBuf) {
-			rowBase := y * g.Cols
-			for x := 0; x < len(r.sanBuf) && x < g.Cols; x++ {
-				cell := g.Cells[rowBase+x]
-				if cell.Style != lastStyle {
-					dst = appendSGR(dst, cell.Style.Value())
-					lastStyle = cell.Style
-				}
-				if cell.Link != lastLink {
-					dst = appendOSC8(dst, cell.Link.Value())
-					lastLink = cell.Link
-				}
-				dst = utf8.AppendRune(dst, r.sanBuf[x])
-			}
-			continue
-		}
 		rowBase := y * g.Cols
-		if r.isolator.InFence {
-			for x := 0; x < len(r.sanBuf) && x < g.Cols; x++ {
-				cell := g.Cells[rowBase+x]
+		if r.A11yMode || r.ExplicitBypass || r.isolator.InFence || bidi.IsASCIIRunes(r.sanBuf) {
+			for x, ch := range r.sanBuf {
+				if x >= len(r.columns) {
+					dst = utf8.AppendRune(dst, ch)
+					continue
+				}
+				cell := g.Cells[rowBase+r.columns[x]]
 				if cell.Style != lastStyle {
-					dst = appendSGR(dst, cell.Style.Value())
+					dst = appendSGR(dst, valueOrZero(cell.Style))
 					lastStyle = cell.Style
 				}
 				if cell.Link != lastLink {
-					dst = appendOSC8(dst, cell.Link.Value())
+					dst = appendOSC8(dst, valueOrZero(cell.Link))
 					lastLink = cell.Link
 				}
-				dst = utf8.AppendRune(dst, r.sanBuf[x])
+				dst = utf8.AppendRune(dst, ch)
 			}
 			continue
 		}
 		r.unshapeBuf = shaper.UnshapePresentationForms(r.sanBuf, r.unshapeBuf)
+		// Each lam-alef presentation form expands into two runes from one cell.
+		if extra := len(r.unshapeBuf) - len(r.sanBuf); extra > 0 {
+			r.columns = slices.Grow(r.columns, extra)[:len(r.columns)+extra]
+			for i, j := len(r.columns)-extra-1, len(r.columns)-1; i >= 0; i-- {
+				r.columns[j] = r.columns[i]
+				j--
+				if r.sanBuf[i] >= 0xfef5 && r.sanBuf[i] <= 0xfefc {
+					r.columns[j] = r.columns[i]
+					j--
+				}
+			}
+		}
 		glyphs := shaper.Shape(r.unshapeBuf, &r.shapeScr)
 		r.visBuf = r.visBuf[:0]
 		for _, gl := range glyphs {
@@ -241,14 +264,14 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 					srcIdx = int(glyphs[gIdx].SourceIdx)
 				}
 			}
-			if srcIdx >= 0 && srcIdx < g.Cols {
-				cell := g.Cells[rowBase+srcIdx]
+			if srcIdx >= 0 && srcIdx < len(r.columns) {
+				cell := g.Cells[rowBase+r.columns[srcIdx]]
 				if cell.Style != lastStyle {
-					dst = appendSGR(dst, cell.Style.Value())
+					dst = appendSGR(dst, valueOrZero(cell.Style))
 					lastStyle = cell.Style
 				}
 				if cell.Link != lastLink {
-					dst = appendOSC8(dst, cell.Link.Value())
+					dst = appendOSC8(dst, valueOrZero(cell.Link))
 					lastLink = cell.Link
 				}
 			}
@@ -263,6 +286,15 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		dst = append(dst, "\x1b[0m"...)
 	}
 	return dst
+}
+
+// Unwritten grid cells have zero handles, which represent the default style and no link.
+func valueOrZero[T comparable](h unique.Handle[T]) T {
+	if h == (unique.Handle[T]{}) {
+		var zero T
+		return zero
+	}
+	return h.Value()
 }
 
 func appendSGR(dst []byte, st grid.Style) []byte {

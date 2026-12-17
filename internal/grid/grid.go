@@ -1,7 +1,10 @@
 package grid
 
 import (
+	"unicode"
 	"unique"
+
+	"github.com/Mido191020/bayan-v2/internal/security"
 )
 
 // Style represents cell SGR attributes (interned via unique.Handle).
@@ -28,26 +31,33 @@ type Cell struct {
 	_     [2]byte
 }
 
+// Keep marks outside the 24-byte cell. Only rows with marks allocate a map.
+type rowMarks map[int][]rune
+
+const leadingControls = -1 // Row prefix, before the first cell.
+
 // Grid represents the terminal screen buffer, scrollback ring, and cursor state.
 type Grid struct {
-	Cols        int
-	Rows        int
-	CursorX     int
-	CursorY     int
-	PendingWrap bool
-	TopMargin   int
-	BotMargin   int
-	LeftMargin  int
-	RightMargin int
-	Cells       []Cell
-	Scrollback  [][]Cell
-	MaxScroll   int
-	AltActive   bool
-	SavedX      int
-	SavedY      int
+	Cells           []Cell
+	marks, altMarks []rowMarks
+	Scrollback      [][]Cell
+	scrollMarks     []rowMarks
 	AltCells        []Cell
 	DirtyRows       []uint64
+	Cols            int
+	Rows            int
+	CursorX         int
+	CursorY         int
+	TopMargin       int
+	BotMargin       int
+	LeftMargin      int
+	RightMargin     int
+	MaxScroll       int
+	SavedX          int
+	SavedY          int
 	ScrollbackBytes int
+	PendingWrap     bool
+	AltActive       bool
 }
 
 const (
@@ -103,12 +113,43 @@ func New(cols, rows int) *Grid {
 		RightMargin: cols - 1,
 		Cells:       make([]Cell, cols*rows),
 		MaxScroll:   10000,
+		marks:       make([]rowMarks, rows),
 		DirtyRows:   make([]uint64, (rows+63)/64),
 	}
 }
 
 // PutRune writes a rune at the current cursor position, handling pendingWrap (xenl).
 func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handle[Hyperlink]) {
+	if w == 0 {
+		// Pending wrap leaves the cursor on the lead cell, even for a wide glyph.
+		x, y := g.CursorX, g.CursorY
+		if !g.PendingWrap {
+			x--
+		}
+		if x < leadingControls || x >= g.Cols || y < 0 || y >= g.Rows {
+			return
+		}
+		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
+		if x > 0 && row[x].Rune == 0 && row[x-1].Width == 2 {
+			x--
+		}
+		if x == leadingControls {
+			if !unicode.Is(unicode.Bidi_Control, r) {
+				return
+			}
+		} else if row[x].Rune == 0 {
+			return
+		}
+		if len(g.marks[y][x]) >= security.MaxCombining {
+			return
+		}
+		if g.marks[y] == nil {
+			g.marks[y] = make(rowMarks)
+		}
+		g.marks[y][x] = append(g.marks[y][x], r)
+		g.MarkDirty(y)
+		return
+	}
 	if g.PendingWrap {
 		g.PendingWrap = false
 		g.CursorX = g.LeftMargin
@@ -121,10 +162,13 @@ func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handl
 		g.CursorY = g.Rows - 1
 	}
 	idx := g.CursorY*g.Cols + g.CursorX
+	marks := g.marks[g.CursorY]
+	delete(marks, g.CursorX)
 	// V5: clear orphan half of wide cell if overwriting lead or spacer
 	if g.Cells[idx].Width == 2 && g.CursorX+1 < g.Cols {
 		g.Cells[idx+1] = Cell{}
 	} else if g.Cells[idx].Rune == 0 && g.Cells[idx].Width == 0 && g.CursorX > 0 && g.Cells[idx-1].Width == 2 {
+		delete(marks, g.CursorX-1)
 		g.Cells[idx-1] = Cell{}
 	}
 	g.Cells[idx] = Cell{
@@ -134,13 +178,12 @@ func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handl
 		Width: w,
 	}
 	if w == 2 && g.CursorX+1 < g.Cols {
+		delete(marks, g.CursorX+1)
 		g.Cells[idx+1] = Cell{Style: st, Link: lk}
 	}
 	g.MarkDirty(g.CursorY)
 	step := int(w)
-	if step < 1 {
-		step = 1
-	}
+
 	if g.CursorX+step >= g.Cols {
 		g.PendingWrap = true
 	} else {
@@ -168,6 +211,30 @@ func (g *Grid) CarriageReturn() {
 	g.CursorX = g.LeftMargin
 }
 
+// InsertLines shifts the cursor row and its marks down inside the scrolling region.
+func (g *Grid) InsertLines(n int) {
+	top, end := g.CursorY, min(g.Rows, g.BotMargin+1)
+	if top < g.TopMargin || top >= end || n <= 0 {
+		return
+	}
+	n = min(n, end-top)
+	copy(g.Cells[(top+n)*g.Cols:end*g.Cols], g.Cells[top*g.Cols:end*g.Cols])
+	clear(g.Cells[top*g.Cols : (top+n)*g.Cols])
+	copy(g.marks[top+n:end], g.marks[top:end])
+	clear(g.marks[top : top+n])
+	for r := top; r < end; r++ {
+		g.MarkDirty(r)
+	}
+}
+
+func (m rowMarks) bytes() int {
+	size := 0
+	for _, marks := range m {
+		size += 4 * len(marks)
+	}
+	return size
+}
+
 // ScrollUp scrolls the active margin region up by n lines, saving evicted top lines to Scrollback.
 // Enforces GHSA-w9q4-5jvv-mcv4 cursor-eviction isolation by clamping cursor within bounds.
 func (g *Grid) ScrollUp(n int) {
@@ -184,33 +251,48 @@ func (g *Grid) ScrollUp(n int) {
 	}
 	for k := 0; k < n; k++ {
 		if !g.AltActive && top == 0 {
-			rowCopy := make([]Cell, g.Cols)
-			copy(rowCopy, g.Cells[0:g.Cols])
 			const cellSize = 24
-			maxCells := MaxScrollbackLineBytes / cellSize
-			if len(rowCopy) > maxCells {
-				rowCopy = rowCopy[:maxCells]
+			size := min(g.Cols, MaxScrollbackLineBytes/cellSize)
+			var rowCopy []Cell
+			marks := g.marks[0]
+			for x := range marks {
+				if x >= size {
+					delete(marks, x)
+				}
 			}
-			rowBytes := len(rowCopy) * cellSize
+			rowBytes := size*cellSize + marks.bytes()
+			for rowBytes > MaxScrollbackLineBytes {
+				x := size - 1
+				rowBytes -= cellSize + 4*len(marks[x])
+				delete(marks, x)
+				size = x
+			}
 			for len(g.Scrollback) > 0 && (len(g.Scrollback) >= g.MaxScroll || g.ScrollbackBytes+rowBytes > MaxScrollbackBytes) {
-				g.ScrollbackBytes -= len(g.Scrollback[0]) * cellSize
+				g.ScrollbackBytes -= len(g.Scrollback[0])*cellSize + g.scrollMarks[0].bytes()
+				g.scrollMarks[0] = nil
+				g.scrollMarks = g.scrollMarks[1:]
 				if g.ScrollbackBytes < 0 {
 					g.ScrollbackBytes = 0
 				}
-				copy(g.Scrollback, g.Scrollback[1:])
-				g.Scrollback = g.Scrollback[:len(g.Scrollback)-1]
+				rowCopy = g.Scrollback[0]
+				g.Scrollback[0] = nil
+				g.Scrollback = g.Scrollback[1:]
 			}
-			g.Scrollback = append(g.Scrollback, rowCopy)
+			if cap(rowCopy) != size {
+				rowCopy = make([]Cell, size)
+			}
+			copy(rowCopy[:size], g.Cells[:size])
+			g.Scrollback = append(g.Scrollback, rowCopy[:size])
+			g.scrollMarks = append(g.scrollMarks, marks)
 			g.ScrollbackBytes += rowBytes
 		}
+		copy(g.marks[top:bot], g.marks[top+1:bot+1])
+		g.marks[bot] = nil
+		copy(g.Cells[top*g.Cols:bot*g.Cols], g.Cells[(top+1)*g.Cols:(bot+1)*g.Cols])
 		for r := top; r < bot; r++ {
-			copy(g.Cells[r*g.Cols:(r+1)*g.Cols], g.Cells[(r+1)*g.Cols:(r+2)*g.Cols])
 			g.MarkDirty(r)
 		}
-		clearRow := g.Cells[bot*g.Cols : (bot+1)*g.Cols]
-		for i := range clearRow {
-			clearRow[i] = Cell{}
-		}
+		clear(g.Cells[bot*g.Cols : (bot+1)*g.Cols])
 		g.MarkDirty(bot)
 	}
 	// GHSA-w9q4-5jvv-mcv4: clamp cursor
@@ -235,6 +317,7 @@ func (g *Grid) EnterAltScreen() {
 	}
 	g.SavedX = g.CursorX
 	g.SavedY = g.CursorY
+	g.altMarks, g.marks = g.marks, make([]rowMarks, g.Rows)
 	g.AltCells = make([]Cell, len(g.Cells))
 	copy(g.AltCells, g.Cells)
 	for i := range g.Cells {
@@ -256,8 +339,10 @@ func (g *Grid) ExitAltScreen() {
 	}
 	if len(g.AltCells) == len(g.Cells) {
 		copy(g.Cells, g.AltCells)
+		g.marks = g.altMarks
 	}
 	g.AltCells = nil
+	g.altMarks = nil
 	g.CursorX = g.SavedX
 	g.CursorY = g.SavedY
 	g.PendingWrap = false
@@ -275,19 +360,27 @@ func (g *Grid) Resize(cols, rows int) {
 	if rows < 1 {
 		rows = 1
 	}
-	newCells := make([]Cell, cols*rows)
-	copyRows := g.Rows
-	if rows < copyRows {
-		copyRows = rows
+	resizeScreen := func(cells []Cell, marks []rowMarks) ([]Cell, []rowMarks) {
+		newCells := make([]Cell, cols*rows)
+		newMarks := make([]rowMarks, rows)
+		copy(newMarks, marks)
+		copyCols := min(cols, g.Cols)
+		for r := 0; r < min(rows, g.Rows); r++ {
+			copy(newCells[r*cols:r*cols+copyCols], cells[r*g.Cols:r*g.Cols+copyCols])
+			for x := range newMarks[r] {
+				if x >= cols {
+					delete(newMarks[r], x)
+				}
+			}
+		}
+		return newCells, newMarks
 	}
-	copyCols := g.Cols
-	if cols < copyCols {
-		copyCols = cols
+	g.Cells, g.marks = resizeScreen(g.Cells, g.marks)
+	if g.AltActive {
+		g.AltCells, g.altMarks = resizeScreen(g.AltCells, g.altMarks)
+		g.SavedX = min(g.SavedX, cols-1)
+		g.SavedY = min(g.SavedY, rows-1)
 	}
-	for r := 0; r < copyRows; r++ {
-		copy(newCells[r*cols:r*cols+copyCols], g.Cells[r*g.Cols:r*g.Cols+copyCols])
-	}
-	g.Cells = newCells
 	g.Cols = cols
 	g.Rows = rows
 	g.TopMargin = 0
@@ -313,6 +406,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 	case 0:
 		g.EraseInLine(0)
 		for r := g.CursorY + 1; r < g.Rows; r++ {
+			g.marks[r] = nil
 			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
 			for i := range row {
 				row[i] = Cell{}
@@ -321,6 +415,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 		}
 	case 1:
 		for r := 0; r < g.CursorY; r++ {
+			g.marks[r] = nil
 			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
 			for i := range row {
 				row[i] = Cell{}
@@ -329,6 +424,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 		}
 		g.EraseInLine(1)
 	case 2, 3:
+		clear(g.marks)
 		for i := range g.Cells {
 			g.Cells[i] = Cell{}
 		}
@@ -336,6 +432,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 			g.MarkDirty(r)
 		}
 		if mode == 3 {
+			g.scrollMarks = nil
 			g.Scrollback = g.Scrollback[:0]
 			g.ScrollbackBytes = 0
 		}
@@ -348,17 +445,23 @@ func (g *Grid) EraseInLine(mode int) {
 		return
 	}
 	row := g.Cells[g.CursorY*g.Cols : (g.CursorY+1)*g.Cols]
+	if mode == 1 || mode == 2 || (mode == 0 && g.CursorX == 0) {
+		delete(g.marks[g.CursorY], leadingControls)
+	}
 	switch mode {
 	case 0:
 		for x := g.CursorX; x < g.Cols; x++ {
+			delete(g.marks[g.CursorY], x)
 			row[x] = Cell{}
 		}
 	case 1:
 		for x := 0; x <= g.CursorX && x < g.Cols; x++ {
+			delete(g.marks[g.CursorY], x)
 			row[x] = Cell{}
 		}
 	case 2:
 		for x := range row {
+			delete(g.marks[g.CursorY], x)
 			row[x] = Cell{}
 		}
 	}
@@ -367,8 +470,10 @@ func (g *Grid) EraseInLine(mode int) {
 
 // Reset resets the grid to its initial empty state (RIS).
 func (g *Grid) Reset() {
+	clear(g.marks)
 	g.AltActive = false
 	g.AltCells = nil
+	g.altMarks = nil
 	for i := range g.Cells {
 		g.Cells[i] = Cell{}
 	}
@@ -381,6 +486,7 @@ func (g *Grid) Reset() {
 	g.BotMargin = g.Rows - 1
 	g.LeftMargin = 0
 	g.RightMargin = g.Cols - 1
+	g.scrollMarks = nil
 	g.Scrollback = g.Scrollback[:0]
 	g.ScrollbackBytes = 0
 	for r := 0; r < g.Rows; r++ {
@@ -390,11 +496,24 @@ func (g *Grid) Reset() {
 
 // RowRunes extracts the non-empty runes of row y into dst.
 func (g *Grid) RowRunes(y int, dst []rune) []rune {
+	dst, _ = g.RowRunesWithColumns(y, dst, nil)
+	return dst
+}
+
+// RowRunesWithColumns records the source column of each rune when cols is non-nil.
+func (g *Grid) RowRunesWithColumns(y int, dst []rune, cols []int) ([]rune, []int) {
 	dst = dst[:0]
+	cols = cols[:0]
 	if y < 0 || y >= g.Rows {
-		return dst
+		return dst, cols
 	}
 	row := g.Cells[y*g.Cols : (y+1)*g.Cols]
+	dst = append(dst, g.marks[y][leadingControls]...)
+	if cols != nil {
+		for range dst {
+			cols = append(cols, 0)
+		}
+	}
 	lastNonZero := -1
 	for i := len(row) - 1; i >= 0; i-- {
 		if row[i].Rune != 0 {
@@ -411,6 +530,12 @@ func (g *Grid) RowRunes(y int, dst []rune) []rune {
 			r = ' '
 		}
 		dst = append(dst, r)
+		dst = append(dst, g.marks[y][i]...)
+		if cols != nil {
+			for len(cols) < len(dst) {
+				cols = append(cols, i)
+			}
+		}
 	}
-	return dst
+	return dst, cols
 }

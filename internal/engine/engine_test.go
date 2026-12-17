@@ -40,7 +40,11 @@ func TestConPTYQuoteAndMockSession(t *testing.T) {
 		t.Fatalf("QuoteCmdArg = %s", got)
 	}
 	m := pty.NewMockSession(0, 0)
-	defer m.Close()
+	defer func() {
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if m.Cols != 80 || m.Rows != 24 {
 		t.Fatalf("expected 80x24 clamp, got %dx%d", m.Cols, m.Rows)
 	}
@@ -94,7 +98,7 @@ func (s *chunkedMockSession) Read(p []byte) (int, error) {
 	s.idx++
 	return n, nil
 }
-func (s *chunkedMockSession) Write(p []byte) (int, error)       { return len(p), nil }
+func (s *chunkedMockSession) Write(p []byte) (int, error)    { return len(p), nil }
 func (s *chunkedMockSession) Resize(cols, rows uint16) error { return nil }
 func (s *chunkedMockSession) Wait() (int, error)             { return 0, nil }
 func (s *chunkedMockSession) Close() error                   { return nil }

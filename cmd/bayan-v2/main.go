@@ -26,19 +26,22 @@ func printHelp() {
 }
 
 func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
 	var a11y bool
 	var dir string
-	args := os.Args[1:]
 
 	for len(args) > 0 {
 		arg := args[0]
 		switch {
 		case arg == "--version":
 			fmt.Printf("bayan-v2 %s (%s)\n", version, commit)
-			os.Exit(0)
+			return 0
 		case arg == "--help" || arg == "-h":
 			printHelp()
-			os.Exit(0)
+			return 0
 		case arg == "--a11y":
 			a11y = true
 			args = args[1:]
@@ -52,10 +55,10 @@ func main() {
 			b, err := engine.MarshalDoctorJSON(version)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "doctor error: %v\n", err)
-				os.Exit(1)
+				return 1
 			}
 			fmt.Println(string(b))
-			os.Exit(0)
+			return 0
 		default:
 			goto run
 		}
@@ -79,5 +82,5 @@ run:
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bayan-v2: %v\n", err)
 	}
-	os.Exit(code)
+	return code
 }

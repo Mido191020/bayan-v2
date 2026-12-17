@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"sync"
@@ -27,14 +28,19 @@ type RuntimeConfig struct {
 
 // RunConfig configures a single Engine.Run invocation.
 type RunConfig struct {
-	Args    []string
-	Cols    int
-	Rows    int
-	A11y    bool
-	Dir     string
 	Session pty.Session
-	Stdin   io.Reader
-	Stdout  io.Writer
+	// Files stay open. Reusable blocking sources implement ReadContext.
+	// Other ReadClosers transfer ownership and must unblock on Close.
+	// Plain readers must return promptly.
+	Stdin io.Reader
+	// Blocking sinks should implement WriteContext(context.Context, []byte)
+	// (int, error). Cancellation also interrupts an io.PipeWriter.
+	Stdout io.Writer
+	Dir    string
+	Args   []string
+	Cols   int
+	Rows   int
+	A11y   bool
 }
 
 // Engine is the Strangler Fig contract decoupling CLI from the text engine.
@@ -54,13 +60,13 @@ func New() *DefaultEngine {
 	return e
 }
 
-// Run executes the 3-goroutine supervision loop, honoring BAYAN_ACTIVE=1 and TERM=dumb bypasses.
+// Run supervises a PTY session, honoring BAYAN_ACTIVE=1 and TERM=dumb bypasses.
 func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 	if os.Getenv("BAYAN_ACTIVE") == "1" || os.Getenv("TERM") == "dumb" {
 		if len(cfg.Args) == 0 {
 			return 0, nil
 		}
-		c := exec.CommandContext(ctx, cfg.Args[0], cfg.Args[1:]...)
+		c := exec.CommandContext(ctx, cfg.Args[0], cfg.Args[1:]...) // #nosec G204 -- bypass executes the caller-selected command directly, without a shell.
 		c.Stdin = cfg.Stdin
 		c.Stdout = cfg.Stdout
 		c.Stderr = os.Stderr
@@ -73,6 +79,9 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 		}
 		return 0, nil
 	}
+	if cfg.Cols < 0 || cfg.Cols > math.MaxUint16 || cfg.Rows < 0 || cfg.Rows > math.MaxUint16 {
+		return 1, errors.New("invalid terminal dimensions")
+	}
 	cols, rows := pty.ClampSize(uint16(cfg.Cols), uint16(cfg.Rows))
 	a11yState := a11y.Detect()
 	e.cfg.Store(&RuntimeConfig{
@@ -81,6 +90,8 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 		A11yMode: cfg.A11y || a11yState.ScreenReader,
 	})
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	sess := cfg.Session
 	if sess == nil {
 		var cmd string
@@ -111,157 +122,188 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 	}
 
 	var wg sync.WaitGroup
-	// G1: stdin -> session (detached from wg so blocking Stdin.Read never deadlocks child exit)
+	inputCtx, stopInput := context.WithCancel(ctx)
 	if cfg.Stdin != nil {
-		go func() {
-			buf := make([]byte, 4096)
-			for {
-				n, err := cfg.Stdin.Read(buf)
-				if n > 0 {
-					_, _ = sess.Write(buf[:n])
-				}
-				if err != nil {
-					return
-				}
-			}
-		}()
+		wg.Go(func() { pumpInput(inputCtx, cfg.Stdin, sess) })
 	}
 
-	// G2: session -> vt -> grid -> render -> stdout (with 8ms coalesce / 16ms frame tick)
-	g2Done := make(chan struct{})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer close(g2Done)
+	var closeOnce sync.Once
+	closeSession := func() { closeOnce.Do(func() { _ = sess.Close() }) }
+	wg.Go(func() {
+		<-ctx.Done()
+		closeSession()
+	})
 
-		chunks := make(chan []byte, 16)
-		go func() {
-			defer close(chunks)
-			buf := make([]byte, 4096)
-			for {
-				n, err := sess.Read(buf)
-				if n > 0 {
-					cp := make([]byte, n)
-					copy(cp, buf[:n])
-					chunks <- cp
-				}
-				if err != nil {
+	// Only this goroutine reads the PTY, including during ConPTY shutdown.
+	var readErr error
+	chunks := make(chan []byte, 16)
+	wg.Go(func() {
+		defer close(chunks)
+		buf := make([]byte, 4096)
+		for {
+			n, err := sess.Read(buf)
+			if n > 0 {
+				select {
+				case chunks <- append([]byte(nil), buf[:n]...):
+				case <-ctx.Done():
 					return
 				}
 			}
-		}()
-
-		var outBuf []byte
-		var altSan PassthroughSanitizer
-		prevSync := false
-		prevSCPDir := ""
-		dirty := false
-		var coalesceTimer *time.Timer
-		var coalesceC <-chan time.Time
-		frameTicker := time.NewTicker(render.FrameTick)
-		defer frameTicker.Stop()
-
-		flush := func() {
-			if !dirty || cfg.Stdout == nil {
+			if err != nil {
+				readErr = err
 				return
 			}
-			outBuf = rnd.RenderANSI(g, outBuf)
-			if len(outBuf) > 0 {
-				_, _ = cfg.Stdout.Write(outBuf)
-			}
-			dirty = false
 		}
-
-		for {
-			select {
-			case chunk, ok := <-chunks:
-				if !ok {
-					if coalesceTimer != nil {
-						coalesceTimer.Stop()
-					}
-					flush()
-					return
-				}
-				wasAlt := g.AltActive
-				parser.Feed(chunk)
-				rnd.ExplicitBypass = parser.ExplicitBidi
-				if parser.SCPDir != prevSCPDir {
-					prevSCPDir = parser.SCPDir
-					if cfg.Dir == "" && parser.SCPDir != "" {
-						rnd.SetDir(parser.SCPDir)
-					}
-				}
-				if parser.SyncMode != prevSync {
-					if parser.SyncMode {
-						rnd.BeginSyncUpdate()
-					} else {
-						rnd.EndSyncUpdate()
-					}
-					prevSync = parser.SyncMode
-				}
-				if cfg.Stdout != nil {
-					if g.AltActive || wasAlt {
-						if sanitized := altSan.Sanitize(chunk); len(sanitized) > 0 {
-							_, _ = cfg.Stdout.Write(sanitized)
-						}
-						dirty = false
-					} else {
-						altSan.Reset()
-						dirty = true
-						if coalesceTimer == nil {
-							coalesceTimer = time.NewTimer(render.CoalesceWindow)
-							coalesceC = coalesceTimer.C
-						} else {
-							coalesceTimer.Reset(render.CoalesceWindow)
-						}
-					}
-				}
-			case <-coalesceC:
-				coalesceC = nil
-				coalesceTimer = nil
-				flush()
-			case <-frameTicker.C:
-				if dirty && !rnd.IsSyncActive() {
-					if coalesceTimer != nil {
-						coalesceTimer.Stop()
-						coalesceTimer = nil
-						coalesceC = nil
-					}
-					flush()
-				}
-			}
+	})
+	outputDone := make(chan error, 1)
+	wg.Go(func() {
+		err := renderOutput(ctx, cfg, parser, rnd, chunks)
+		if err != nil {
+			cancel()
 		}
-	}()
-
-	// G3: context cancellation / teardown
-	done := make(chan struct{})
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		select {
-		case <-ctx.Done():
-			_ = sess.Close()
-		case <-done:
-		}
-	}()
+		outputDone <- err
+	})
 
 	code, err := sess.Wait()
-	close(done)
+	stopInput()
+	var sinkErr error
 	select {
-	case <-g2Done:
-	case <-time.After(200 * time.Millisecond):
-		_ = sess.Close()
+	case sinkErr = <-outputDone:
+	case <-time.After(250 * time.Millisecond):
+		if d, ok := sess.(interface{ BeginDrain() }); ok {
+			d.BeginDrain()
+		} else {
+			closeSession()
+		}
+		sinkErr = <-outputDone
 	}
+	cancel()
 	wg.Wait()
-	_ = sess.Close()
+	// A ConPTY watchdog timeout means the reader lost part of the output.
+	if sinkErr == nil && errors.Is(readErr, os.ErrDeadlineExceeded) {
+		sinkErr = readErr
+	}
+	if sinkErr != nil {
+		if code == 0 {
+			code = 1
+		}
+		return code, sinkErr
+	}
 	return code, err
+}
+
+func renderOutput(ctx context.Context, cfg RunConfig, parser *vt.Parser, rnd *render.Renderer, chunks <-chan []byte) error {
+	if pipe, ok := cfg.Stdout.(*io.PipeWriter); ok {
+		stop := context.AfterFunc(ctx, func() { _ = pipe.CloseWithError(ctx.Err()) })
+		defer stop()
+	}
+	var sinkErr error
+	write := func(data []byte) {
+		if sinkErr != nil || len(data) == 0 || cfg.Stdout == nil {
+			return
+		}
+		var n int
+		if w, ok := cfg.Stdout.(interface {
+			WriteContext(context.Context, []byte) (int, error)
+		}); ok {
+			n, sinkErr = w.WriteContext(ctx, data)
+		} else {
+			n, sinkErr = cfg.Stdout.Write(data)
+		}
+		if sinkErr != nil && ctx.Err() != nil && errors.Is(sinkErr, io.ErrClosedPipe) {
+			sinkErr = ctx.Err()
+		}
+		if sinkErr == nil && n != len(data) {
+			sinkErr = io.ErrShortWrite
+		}
+	}
+	g := parser.Grid
+	var outBuf []byte
+	var altSan PassthroughSanitizer
+	prevSCPDir := ""
+	prevSync := false
+	defer rnd.EndSyncUpdate()
+	updateModes := func() {
+		rnd.ExplicitBypass = parser.ExplicitBidi
+		if parser.SCPDir != prevSCPDir {
+			prevSCPDir = parser.SCPDir
+			if cfg.Dir == "" && parser.SCPDir != "" {
+				rnd.SetDir(parser.SCPDir)
+			}
+		}
+		if parser.SyncMode != prevSync {
+			if parser.SyncMode {
+				rnd.BeginSyncUpdate()
+			} else {
+				rnd.EndSyncUpdate()
+			}
+			prevSync = parser.SyncMode
+		}
+	}
+	dirty := false
+	flush := func() {
+		if !dirty || g.AltActive || rnd.IsSyncActive() || cfg.Stdout == nil {
+			return
+		}
+		outBuf = rnd.RenderANSI(g, outBuf)
+		write(outBuf)
+		dirty = false
+	}
+	beforeAlt := func(seq []byte) {
+		updateModes()
+		dirty = true
+		rnd.EndSyncUpdate()
+		flush()
+		altSan.Reset()
+		write(altSan.Sanitize(seq))
+	}
+	frame := time.NewTicker(render.FrameTick)
+	defer frame.Stop()
+	timer := time.NewTimer(render.CoalesceWindow)
+	timer.Stop()
+	defer timer.Stop()
+	for sinkErr == nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case chunk, ok := <-chunks:
+			if !ok {
+				rnd.EndSyncUpdate()
+				flush()
+				return sinkErr
+			}
+			for len(chunk) > 0 && sinkErr == nil {
+				alt := g.AltActive
+				n := parser.FeedScreen(chunk, beforeAlt)
+				updateModes()
+				if alt {
+					write(altSan.Sanitize(chunk[:n]))
+					if !g.AltActive {
+						// DECRST already restored the host's primary screen.
+						g.ClearDirty()
+					}
+				} else if !g.AltActive {
+					dirty = true
+				}
+				chunk = chunk[n:]
+			}
+			if dirty {
+				timer.Reset(render.CoalesceWindow)
+			}
+		case <-timer.C:
+			flush()
+		case <-frame.C:
+			flush()
+		}
+	}
+	return sinkErr
 }
 
 // DoctorReport is the JSON output of `bayan doctor --json`.
 type DoctorReport struct {
+	AllowedEnv map[string]string `json:"allowed_env"`
 	Version    string            `json:"version"`
 	FontFace   string            `json:"font_face"`
-	AllowedEnv map[string]string `json:"allowed_env"`
 }
 
 var doctorAllowlist = []string{

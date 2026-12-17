@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,39 +18,60 @@ func TestBidiCharacterTestConformance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	var scr Scratch
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	total := 0
+	total, lineNo := 0, 0
 	for sc.Scan() {
+		lineNo++
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		fields := strings.Split(line, ";")
-		if len(fields) < 5 {
-			continue
+		if len(fields) != 5 {
+			t.Fatalf("malformed line %d", lineNo)
 		}
 		cpStrs := strings.Fields(fields[0])
 		runes := make([]rune, len(cpStrs))
 		for i, s := range cpStrs {
-			v, _ := strconv.ParseUint(s, 16, 32)
+			v, err := strconv.ParseUint(s, 16, 32)
+			if err != nil || v > 0x10ffff {
+				t.Fatalf("invalid code point %q at line %d", s, lineNo)
+			}
 			runes[i] = rune(v)
 		}
-		paraDirVal, _ := strconv.Atoi(strings.TrimSpace(fields[1]))
+		paraDirVal, err := strconv.Atoi(strings.TrimSpace(fields[1]))
+		if err != nil || paraDirVal < 0 || paraDirVal > 2 {
+			t.Fatalf("invalid direction at line %d", lineNo)
+		}
 		dir := DirAuto
-		if paraDirVal == 0 {
+		switch paraDirVal {
+		case 0:
 			dir = DirLTR
-		} else if paraDirVal == 1 {
+		case 1:
 			dir = DirRTL
 		}
-		wantPara, _ := strconv.Atoi(strings.TrimSpace(fields[2]))
+		wantPara, err := strconv.Atoi(strings.TrimSpace(fields[2]))
+		if err != nil {
+			t.Fatalf("invalid paragraph level at line %d", lineNo)
+		}
 
-		_, gotPara := ReorderLogicalToVisual(runes, dir, &scr)
+		scr.classes = growSlice(scr.classes, len(runes))
+		for i, r := range runes {
+			scr.classes[i] = ucd.LookupBidi(r)
+		}
+		// The fixtures specify L2 order, before display-specific cluster handling.
+		levels, order, gotPara := reorderWithClasses(runes, scr.classes, dir, &scr)
+		checkVector(t, lineNo, dir, levels, order, strings.Fields(fields[3]), strings.Fields(fields[4]))
 		if int(gotPara) != wantPara {
-			t.Fatalf("line %d: paraLevel=%d, want %d (runes=%q)", total+1, gotPara, wantPara, fields[0])
+			t.Fatalf("line %d: paraLevel=%d, want %d (runes=%q)", lineNo, gotPara, wantPara, fields[0])
 		}
 		total++
 	}
@@ -68,7 +90,11 @@ func TestBidiTestConformance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	classMap := map[string]ucd.BidiClass{
 		"L": ucd.BidiL, "R": ucd.BidiR, "AL": ucd.BidiAL,
@@ -85,35 +111,107 @@ func TestBidiTestConformance(t *testing.T) {
 	var scr Scratch
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	total := 0
+	total, lineNo := 0, 0
+	var wantLevels, wantOrder []string
 	for sc.Scan() {
+		lineNo++
 		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "@") {
+		switch {
+		case strings.HasPrefix(line, "@Levels:"):
+			wantLevels = strings.Fields(strings.TrimPrefix(line, "@Levels:"))
+			continue
+		case strings.HasPrefix(line, "@Reorder:"):
+			wantOrder = strings.Fields(strings.TrimPrefix(line, "@Reorder:"))
+			continue
+		case line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "@"):
 			continue
 		}
-		parts := strings.Split(line, ";")
-		if len(parts) < 2 {
-			continue
+		input, mask, _ := strings.Cut(line, ";")
+		bitset, err := strconv.ParseUint(strings.TrimSpace(mask), 16, 8)
+		if err != nil || bitset == 0 || bitset > 7 {
+			t.Fatalf("invalid mask at line %d", lineNo)
 		}
-		toks := strings.Fields(parts[0])
+		toks := strings.Fields(input)
 		classes := make([]ucd.BidiClass, len(toks))
 		for i, tok := range toks {
-			classes[i] = classMap[tok]
+			c, ok := classMap[tok]
+			if !ok {
+				t.Fatalf("unknown class %q at line %d", tok, lineNo)
+			}
+			classes[i] = c
 		}
-		bitset, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
-		if bitset&1 != 0 {
-			ReorderClasses(classes, DirAuto, &scr)
+		for bit, dir := range []ParagraphDir{DirAuto, DirLTR, DirRTL} {
+			if bitset&(1<<bit) != 0 {
+				levels, order, _ := ReorderClasses(classes, dir, &scr)
+				checkVector(t, lineNo, dir, levels, order, wantLevels, wantOrder)
+				total++
+			}
 		}
-		if bitset&2 != 0 {
-			ReorderClasses(classes, DirLTR, &scr)
-		}
-		if bitset&4 != 0 {
-			ReorderClasses(classes, DirRTL, &scr)
-		}
-		total++
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
 	}
 	if total == 0 {
 		t.Fatal("no vectors parsed from BidiTest.txt")
 	}
 	t.Logf("verified %d BidiTest.txt vectors", total)
+}
+
+func checkVector(t *testing.T, line int, dir ParagraphDir, levels []uint8, order []int, wantLevels, wantOrder []string) {
+	if len(levels) != len(wantLevels) || len(order) != len(levels) {
+		t.Fatalf("line %d: wrong result size", line)
+	}
+	for i, w := range wantLevels {
+		if w != "x" && strconv.Itoa(int(levels[i])) != w {
+			t.Fatalf("line %d dir %d: levels %v want %v", line, dir, levels, wantLevels)
+		}
+	}
+	j := 0
+	for _, i := range order {
+		if wantLevels[i] == "x" {
+			continue
+		}
+		if j >= len(wantOrder) || strconv.Itoa(i) != wantOrder[j] {
+			t.Fatalf("line %d dir %d: order %v want %v excluding X9", line, dir, order, wantOrder)
+		}
+		j++
+	}
+	if j != len(wantOrder) {
+		t.Fatalf("line %d: incomplete order %v want %v", line, order, wantOrder)
+	}
+}
+
+func TestScratchOrder(t *testing.T) {
+	var s Scratch
+	ReorderLogicalToVisual([]rune("א\u2066\u202a\u2069ב"), DirLTR, &s)
+	var visible []int
+	for _, i := range s.VisualOrder() {
+		if i != 2 {
+			visible = append(visible, i)
+		}
+	}
+	if !slices.Equal(visible, []int{4, 3, 1, 0}) {
+		t.Errorf("isolate order %v", visible)
+	}
+	for _, input := range []string{"abc", "", "a", "abcdefgh", "abc", "abcdef", "سلام", "a", "فارسی", "", "אב", "abc", ""} {
+		var fresh Scratch
+		r := []rune(input)
+		ReorderLogicalToVisual(r, DirAuto, &s)
+		ReorderLogicalToVisual(r, DirAuto, &fresh)
+		if len(s.order) != len(r) || !slices.Equal(s.order, fresh.order) {
+			t.Errorf("%q: order %v fresh %v", input, s.order, fresh.order)
+		}
+		if IsASCIIRunes(r) {
+			inv := VisualToLogical(r, DirAuto, &s)
+			if len(inv) != len(r) {
+				t.Errorf("%q: inverse %v", input, inv)
+			}
+			for i, v := range inv {
+				if i != v || s.order[i] != i {
+					t.Errorf("%q: nonidentity %v", input, inv)
+					break
+				}
+			}
+		}
+	}
 }

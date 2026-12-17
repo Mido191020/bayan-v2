@@ -75,6 +75,10 @@ func TestParserTerminalWGBidiInterop(t *testing.T) {
 }
 
 func FuzzVTParser(f *testing.F) {
+	f.Add([]byte("A\tB"))
+	f.Add([]byte("A\x1b[10Gسلام"))
+	f.Add([]byte("A\x1b[3X\tB"))
+	f.Add([]byte("A\x1b[2K\tB"))
 	f.Add([]byte("\x1b[1;1H\xd8\xb3\xd9\x84\xd8\xa7\xd9\x85"))
 	f.Add([]byte("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"))
 	f.Fuzz(func(t *testing.T, data []byte) {

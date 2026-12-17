@@ -34,4 +34,5 @@ build-matrix:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
 	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
 	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
-	CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm go build ./internal/ucd ./internal/bidi ./internal/shaper ./internal/width
+	CGO_ENABLED=0 GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -trimpath -o bayan.wasm ./cmd/bayan-wasm
+	node cmd/bayan-wasm/smoke.mjs bayan.wasm

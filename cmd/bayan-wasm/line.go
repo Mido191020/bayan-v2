@@ -1,0 +1,133 @@
+package main
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/Mido191020/bayan-v2/internal/bidi"
+	"github.com/Mido191020/bayan-v2/internal/isolate"
+	"github.com/Mido191020/bayan-v2/internal/security"
+	"github.com/Mido191020/bayan-v2/internal/shaper"
+	"github.com/Mido191020/bayan-v2/internal/width"
+)
+
+const (
+	a11y = 1 << (iota + 2)
+	sanitize
+	passthrough
+	barriers
+	preserve
+)
+
+// Escape sequences divide independently styled text runs. Count visual
+// cells across runs, but keep closing escapes even after clipping text.
+func renderLine(line string, cols, flags uint32) string {
+	if flags&passthrough != 0 {
+		return line
+	}
+	var out strings.Builder
+	var shape shaper.Scratch
+	var reorder bidi.Scratch
+	var cells int64
+	clipped := false
+	for len(line) > 0 {
+		text, rest, esc := strings.Cut(line, "\x1b")
+		if flags&sanitize != 0 {
+			text = string(security.SanitizeControlRunes(security.SanitizeRunes([]rune(text), nil), nil))
+		}
+		parts := []string{text}
+		if flags&barriers != 0 {
+			parts = isolate.SplitBarriers(text)
+		}
+		for _, part := range parts {
+			if clipped {
+				break
+			}
+			runes := shaper.UnshapePresentationForms([]rune(part), nil)
+			if flags&a11y == 0 {
+				glyphs := shaper.Shape(runes, &shape)
+				runes = runes[:0]
+				for _, g := range glyphs {
+					runes = append(runes, g.Rune)
+				}
+				runes, _ = bidi.ReorderLogicalToVisual(runes, bidi.ParagraphDir(flags&3), &reorder)
+				runes = slices.DeleteFunc(runes, func(r rune) bool {
+					return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
+				})
+			}
+			for cluster := range width.Clusters(string(runes)) {
+				if cluster.Text == "\t" && cols != 0 {
+					spaces := min(8-cells%8, int64(cols)-cells)
+					out.WriteString("        "[:spaces])
+					cells += spaces
+					continue
+				}
+				cells += int64(cluster.Width)
+				if cols != 0 && cells > int64(cols) {
+					clipped = true
+					break
+				}
+				out.WriteString(cluster.Text)
+			}
+		}
+		if !esc {
+			break
+		}
+		n := escapeLength(rest)
+		if flags&preserve != 0 && (flags&sanitize == 0 || !unsafeQuery(rest[:n])) {
+			out.WriteByte(0x1b)
+			out.WriteString(rest[:n])
+		}
+		line = rest[n:]
+	}
+	return out.String()
+}
+
+func unsafeQuery(seq string) bool {
+	if strings.HasPrefix(seq, "[") && strings.HasSuffix(seq, "t") {
+		op, _, _ := strings.Cut(seq[1:len(seq)-1], ";")
+		return strings.TrimLeft(op, "0") == "21"
+	}
+	if strings.HasPrefix(seq, "]") {
+		op, body, _ := strings.Cut(seq[1:], ";")
+		body = strings.TrimSuffix(strings.TrimSuffix(body, "\a"), "\x1b\\")
+		return strings.TrimLeft(op, "0") == "52" && (body == "?" || strings.HasSuffix(body, ";?"))
+	}
+	return false
+}
+
+// Length after ESC, including the CSI final byte or OSC terminator.
+func escapeLength(s string) int {
+	if len(s) == 0 {
+		return 0
+	}
+	switch s[0] {
+	case '[':
+		for i := 1; i < len(s); i++ {
+			if s[i] == 0x1b {
+				return i
+			}
+			if s[i] >= 0x40 && s[i] <= 0x7e {
+				return i + 1
+			}
+		}
+	case ']':
+		for i := 1; i < len(s); i++ {
+			if s[i] == 7 {
+				return i + 1
+			}
+			if s[i] == 0x1b {
+				if i+1 < len(s) && s[i+1] == '\\' {
+					return i + 2
+				}
+				return i
+			}
+		}
+	default:
+		if s[0] >= 0x30 && s[0] <= 0x7e {
+			return 1
+		}
+		return 0
+	}
+	return len(s)
+}

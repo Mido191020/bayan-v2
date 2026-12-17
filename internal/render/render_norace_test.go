@@ -46,7 +46,7 @@ func TestAllocsAndLatencyRenderArabicBiDi(t *testing.T) {
 	g := grid.New(80, 24)
 	st := unique.Make(grid.Style{})
 	lk := unique.Make(grid.Hyperlink{})
-	mixed := []rune("Hello مرحبا 123 بالعالم")
+	mixed := "Hello مرحبا 123 بالعالم"
 	for y := 0; y < 24; y++ {
 		g.CursorY = y
 		g.CursorX = 0

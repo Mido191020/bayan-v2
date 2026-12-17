@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -11,53 +12,55 @@ import (
 )
 
 const (
-	MaxCSIParam     = 65535
-	MaxCSIParams    = 16
-	MaxStringBytes  = 2 * 1024 * 1024 // 2 MiB DCS/APC/OSC cap
-	stateGround     = 0
-	stateEscape     = 1
-	stateCSIEntry   = 2
-	stateCSIParam   = 3
-	stateOSCString  = 4
-	stateDCSString  = 5
-	stateCharsetG0  = 6
-	stateAPCString  = 7
-	stateDCSEscape  = 8
-	stateOSCEscape  = 9
-	stateAPCEscape  = 10
-	statePMString   = 11
-	statePMEscape   = 12
-	stateSOSString  = 13
-	stateSOSEscape  = 14
+	MaxCSIParam    = 65535
+	MaxCSIParams   = 16
+	MaxStringBytes = 2 * 1024 * 1024 // 2 MiB DCS/APC/OSC cap
+	stateGround    = 0
+	stateEscape    = 1
+	stateCSIEntry  = 2
+	stateCSIParam  = 3
+	stateOSCString = 4
+	stateDCSString = 5
+	stateCharsetG0 = 6
+	stateAPCString = 7
+	stateDCSEscape = 8
+	stateOSCEscape = 9
+	stateAPCEscape = 10
+	statePMString  = 11
+	statePMEscape  = 12
+	stateSOSString = 13
+	stateSOSEscape = 14
 )
 
 // Parser is a chunk-invariant Paul Williams VT500 state machine.
 // UTF-8 is decoded BEFORE C1 dispatch so 0xD8 0x9C (U+061C) never triggers ST.
 type Parser struct {
-	Grid       *grid.Grid
-	state      uint8
-	utf8Buf    [4]byte
-	utf8Len    uint8
-	utf8Need   uint8
-	params      [MaxCSIParams]int
-	paramCount  int
-	curParam    int
-	hasParam    bool
+	Grid         *grid.Grid
+	beforeAlt    func([]byte)
+	curStyle     unique.Handle[grid.Style]
+	curLink      unique.Handle[grid.Hyperlink]
+	SCPDir       string // ECMA-48 SCP (CSI 0/1/2 SP k): "", "auto", "ltr", "rtl"
+	entry        []byte
+	oscBuf       []byte
+	params       [MaxCSIParams]int
+	paramCount   int
+	curParam     int
+	ScrollTop    int
+	ScrollBottom int
+	MarginLeft   int
+	MarginRight  int
+	lastRune     rune
+	state        uint8
+	utf8Buf      [4]byte
+	utf8Len      uint8
+	utf8Need     uint8
+	hasParam     bool
 	privateMode  bool
 	interm       byte
 	declrmm      bool
-	oscBuf       []byte
 	SyncMode     bool // DEC 2026 synchronized output
 	ExplicitBidi bool // ECMA-48 SM/RM 8: true = CSI 8 l (Explicit Mode), false = CSI 8 h (Implicit Mode)
-	SCPDir       string // ECMA-48 SCP (CSI 0/1/2 SP k): "", "auto", "ltr", "rtl"
 	G0Box        bool // G0 DEC Special Graphics
-	curStyle    unique.Handle[grid.Style]
-	curLink     unique.Handle[grid.Hyperlink]
-	lastRune    rune
-	ScrollTop   int
-	ScrollBottom int
-	MarginLeft  int
-	MarginRight int
 }
 
 // NewParser creates a Parser attached to g.
@@ -74,6 +77,37 @@ func (p *Parser) Feed(data []byte) {
 	for _, b := range data {
 		p.feedByte(b)
 	}
+}
+
+// FeedScreen consumes through the first screen change. Before swapping the
+// primary grid it reports the original DECSET, including any previous prefix.
+// Callers must consume the borrowed bytes synchronously.
+func (p *Parser) FeedScreen(data []byte, beforeAlt func([]byte)) int {
+	p.beforeAlt = beforeAlt
+	defer func() { p.beforeAlt = nil }()
+	alt := p.Grid.AltActive
+	for i, b := range data {
+		if !alt {
+			switch p.state {
+			case stateGround:
+				if b == 0x1b {
+					p.entry = append(p.entry[:0], b)
+				}
+			case stateEscape, stateCSIEntry, stateCSIParam:
+				// Bound retained bytes even for an unterminated stream of digits.
+				if len(p.entry) > 0 && len(p.entry) < 256 {
+					p.entry = append(p.entry, b)
+				} else {
+					p.entry = p.entry[:0]
+				}
+			}
+		}
+		p.feedByte(b)
+		if alt != p.Grid.AltActive {
+			return i + 1
+		}
+	}
+	return len(data)
 }
 
 func (p *Parser) feedByte(b byte) {
@@ -231,9 +265,10 @@ func (p *Parser) feedByte(b byte) {
 		}
 
 	case stateCharsetG0:
-		if b == '0' {
+		switch b {
+		case '0':
 			p.G0Box = true
-		} else if b == 'B' {
+		case 'B':
 			p.G0Box = false
 		}
 		p.state = stateGround
@@ -352,7 +387,11 @@ func (p *Parser) handleRune(r rune) {
 		return
 	}
 	p.lastRune = r
-	w := uint8(width.RuneWidth(r))
+	cells := width.RuneWidth(r)
+	if cells < 0 || cells > 2 {
+		return
+	}
+	w := uint8(cells)
 	p.Grid.PutRune(r, w, p.curStyle, p.curLink)
 }
 
@@ -371,6 +410,22 @@ func (p *Parser) dispatchCSI(final byte) {
 			for i := 0; i < p.paramCount; i++ {
 				switch p.params[i] {
 				case 47, 1047, 1049:
+					if !p.Grid.AltActive && p.beforeAlt != nil {
+						seq := p.entry
+						if len(seq) < 2 || seq[0] != 0x1b {
+							// An overlong CSI cannot be retained verbatim. Rebuild
+							// only the bounded parameter list accepted by this parser.
+							seq = []byte("\x1b[?")
+							for j, mode := range p.params[:p.paramCount] {
+								if j > 0 {
+									seq = append(seq, ';')
+								}
+								seq = strconv.AppendInt(seq, int64(mode), 10)
+							}
+							seq = append(seq, 'h')
+						}
+						p.beforeAlt(seq)
+					}
 					p.Grid.EnterAltScreen()
 				case 2026:
 					p.SyncMode = true
@@ -489,28 +544,7 @@ func (p *Parser) dispatchCSI(final byte) {
 	case 'K': // EL
 		p.Grid.EraseInLine(p0)
 	case 'L': // IL (Insert Lines)
-		if p.Grid.CursorY < p.Grid.TopMargin || p.Grid.CursorY > p.Grid.BotMargin {
-			return
-		}
-		oldTop := p.Grid.TopMargin
-		p.Grid.TopMargin = p.Grid.CursorY
-		// Shift lines down within [CursorY, BotMargin]
-		bot := p.Grid.BotMargin
-		if bot >= p.Grid.Rows {
-			bot = p.Grid.Rows - 1
-		}
-		for k := 0; k < n; k++ {
-			for r := bot; r > p.Grid.CursorY; r-- {
-				copy(p.Grid.Cells[r*p.Grid.Cols:(r+1)*p.Grid.Cols], p.Grid.Cells[(r-1)*p.Grid.Cols:r*p.Grid.Cols])
-				p.Grid.MarkDirty(r)
-			}
-			row := p.Grid.Cells[p.Grid.CursorY*p.Grid.Cols : (p.Grid.CursorY+1)*p.Grid.Cols]
-			for i := range row {
-				row[i] = grid.Cell{}
-			}
-			p.Grid.MarkDirty(p.Grid.CursorY)
-		}
-		p.Grid.TopMargin = oldTop
+		p.Grid.InsertLines(n)
 	case 'M': // DL (Delete Lines)
 		if p.Grid.CursorY < p.Grid.TopMargin || p.Grid.CursorY > p.Grid.BotMargin {
 			return
@@ -602,10 +636,10 @@ func (p *Parser) dispatchSGR() {
 		case code >= 23 && code <= 29:
 			st.Attrs &^= 1 << uint(code-21)
 		case code >= 30 && code <= 37:
-			st.FG = uint32(0x01000000 | (code - 30))
+			st.FG = 0x01000000 | uint32((code-30)&0xff)
 		case code == 38:
 			if i+2 < p.paramCount && p.params[i+1] == 5 {
-				st.FG = uint32(0x02000000 | (p.params[i+2] & 0xFF))
+				st.FG = 0x02000000 | uint32((p.params[i+2]&0xFF)&0xff)
 				i += 2
 			} else if i+4 < p.paramCount && p.params[i+1] == 2 {
 				r := uint32(p.params[i+2] & 0xFF)
@@ -617,10 +651,10 @@ func (p *Parser) dispatchSGR() {
 		case code == 39:
 			st.FG = 0
 		case code >= 40 && code <= 47:
-			st.BG = uint32(0x01000000 | (code - 40))
+			st.BG = 0x01000000 | uint32((code-40)&0xff)
 		case code == 48:
 			if i+2 < p.paramCount && p.params[i+1] == 5 {
-				st.BG = uint32(0x02000000 | (p.params[i+2] & 0xFF))
+				st.BG = 0x02000000 | uint32((p.params[i+2]&0xFF)&0xff)
 				i += 2
 			} else if i+4 < p.paramCount && p.params[i+1] == 2 {
 				r := uint32(p.params[i+2] & 0xFF)
@@ -632,9 +666,9 @@ func (p *Parser) dispatchSGR() {
 		case code == 49:
 			st.BG = 0
 		case code >= 90 && code <= 97:
-			st.FG = uint32(0x01000000 | (code - 90 + 8))
+			st.FG = 0x01000000 | uint32((code-90+8)&0xff)
 		case code >= 100 && code <= 107:
-			st.BG = uint32(0x01000000 | (code - 100 + 8))
+			st.BG = 0x01000000 | uint32((code-100+8)&0xff)
 		}
 	}
 	p.curStyle = unique.Make(st)

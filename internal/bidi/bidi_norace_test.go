@@ -26,7 +26,8 @@ func TestLatencyBidiASCII(t *testing.T) {
 	in := []rune("Hello, world! This is an 80-column ASCII terminal row for latency check....")
 	ReorderLogicalToVisual(in, DirAuto, &s)
 
-	const iters = 1000
+	// Sample well beyond a single scheduler tick on Windows.
+	const iters = 100_000
 	start := time.Now()
 	for i := 0; i < iters; i++ {
 		ReorderLogicalToVisual(in, DirAuto, &s)

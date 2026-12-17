@@ -76,3 +76,16 @@ func TestUnshapePresentationForms(t *testing.T) {
 		t.Fatalf("UnshapePresentationForms = %U, want %U", unshaped, orig)
 	}
 }
+
+func TestLamAlefMarkPositions(t *testing.T) {
+	var s Scratch
+	for _, logical := range []string{"لَا", "لاَ", "بلَأُ", "ل\u064e\u0651آِلاَ", "سلام"} {
+		glyphs := Shape([]rune(logical), &s)
+		if got := string(UnshapeGlyphs(glyphs, nil)); got != logical {
+			t.Errorf("got %U, want %U", []rune(got), []rune(logical))
+		}
+	}
+	if got := string(UnshapePresentationForms([]rune("\ufefb\u064e"), nil)); got != "لَا" {
+		t.Errorf("fallback %U", []rune(got))
+	}
+}

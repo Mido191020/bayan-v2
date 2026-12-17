@@ -23,6 +23,14 @@ func TestPreIsolateTokens(t *testing.T) {
 	}
 }
 
+func TestAdjacentArguments(t *testing.T) {
+	const input = "رابط https://example.com --flag=1 2026-12-15 אב /tmp  --help فارسی"
+	const want = "رابط \u2066https://example.com --flag=1 2026-12-15\u2069 אב \u2066/tmp\u2069  \u2066--help\u2069 فارسی"
+	if got := PreIsolate(input); got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
 func FuzzPreIsolate(f *testing.F) {
 	f.Add("hello https://example.com مرحبا")
 	f.Add("C:\\dev\\bayan-v2\\main.go")

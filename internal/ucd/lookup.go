@@ -44,41 +44,41 @@ func asciiBidi(r rune) BidiClass {
 }
 
 func nonASCIIBidi(r rune) BidiClass {
-	switch {
+	switch r {
 	// Locked Resolution: U+FDFD = AL
-	case r == 0xFDFD:
+	case 0xFDFD:
 		return BidiAL
 	// U+2028 Line Separator = WS (C05)
-	case r == 0x2028:
+	case 0x2028:
 		return BidiWS
-	case r == 0x2029:
+	case 0x2029:
 		return BidiB
-	case r == 0x0085:
+	case 0x0085:
 		return BidiB
-	case r == 0x00A0 || r == 0x202F:
+	case 0x00A0, 0x202F:
 		return BidiCS
 	// Explicit directional formatting characters
-	case r == 0x202A:
+	case 0x202A:
 		return BidiLRE
-	case r == 0x202B:
+	case 0x202B:
 		return BidiRLE
-	case r == 0x202C:
+	case 0x202C:
 		return BidiPDF
-	case r == 0x202D:
+	case 0x202D:
 		return BidiLRO
-	case r == 0x202E:
+	case 0x202E:
 		return BidiRLO
-	case r == 0x2066:
+	case 0x2066:
 		return BidiLRI
-	case r == 0x2067:
+	case 0x2067:
 		return BidiRLI
-	case r == 0x2068:
+	case 0x2068:
 		return BidiFSI
-	case r == 0x2069:
+	case 0x2069:
 		return BidiPDI
-	case r == 0x200E:
+	case 0x200E:
 		return BidiL
-	case r == 0x200F:
+	case 0x200F:
 		return BidiR
 	default:
 		if r < 0 || r > 0x10FFFF {
@@ -197,7 +197,9 @@ func LookupMirror(r rune) (rune, bool) {
 		}
 	}
 	if lo < len(mirrorTable) && mirrorTable[lo].r == u {
-		return rune(mirrorTable[lo].m), true
+		if m := mirrorTable[lo].m; m <= 0x10ffff {
+			return rune(m), true
+		}
 	}
 	return 0, false
 }
@@ -219,7 +221,9 @@ func LookupBracket(r rune) (BracketType, rune) {
 		}
 	}
 	if lo < len(bracketTable) && bracketTable[lo].r == u {
-		return bracketTable[lo].btype, rune(bracketTable[lo].paired)
+		if paired := bracketTable[lo].paired; paired <= 0x10ffff {
+			return bracketTable[lo].btype, rune(paired)
+		}
 	}
 	return BracketNone, 0
 }

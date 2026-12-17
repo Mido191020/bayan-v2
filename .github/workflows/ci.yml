@@ -1,8 +1,11 @@
 name: Bayan v2 CI
 
 on:
+  schedule:
+    - cron: "17 3 * * 1"
   push:
     branches:
+      - main
       - "feat/**"
       - "fix/**"
   pull_request:
@@ -63,6 +66,9 @@ jobs:
         run: |
           go test -race -shuffle=on -vet=all -count=1 ./...
           go test -race -tags=integration -count=1 ./internal/engine
+
+      - name: Check 100 MiB flood memory without race instrumentation
+        run: go test -tags=integration -run '^TestIntegration100MBFloodRSS$' -count=1 ./internal/engine
 
       - name: Run synctest deterministic timer gates
         shell: bash
@@ -125,10 +131,11 @@ jobs:
           GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
           GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
           GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
-          GOOS=wasip1 GOARCH=wasm go build ./internal/ucd ./internal/bidi ./internal/shaper ./internal/width
+          GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -trimpath -o bayan.wasm ./cmd/bayan-wasm
+          node cmd/bayan-wasm/smoke.mjs bayan.wasm
 
   scorecard:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feat/'))
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       security-events: write

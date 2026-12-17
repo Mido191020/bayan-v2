@@ -9,10 +9,10 @@ import (
 type MockSession struct {
 	Client   net.Conn
 	Server   net.Conn
-	Cols     uint16
-	Rows     uint16
 	ExitCode int
 	mu       sync.Mutex
+	Cols     uint16
+	Rows     uint16
 	closed   bool
 }
 
