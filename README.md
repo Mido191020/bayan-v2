@@ -40,3 +40,7 @@ go build -trimpath -o bayan-cli.exe ./cmd/bayan-v2
 ## Licensing
 
 Bayan v2 is **100% MIT licensed**. The [MIT License](LICENSE) covers the CLI, Go SDK, WebAssembly engine and `@bayan/xterm-rtl-addon`. Commercial use is welcome.
+
+## Verification
+
+The current hardening branch has been verified with the full Go test suite, race-enabled tests, `go vet`, architecture lint, Windows engine integration tests, and the WASI/Node smoke test. Hosted CI and manual interactive Windows console cancellation remain to be verified after review.

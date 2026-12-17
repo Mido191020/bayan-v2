@@ -12,7 +12,7 @@ import (
 const spiGetScreenReader = 0x0046
 
 var (
-	user32                  = windows.NewLazySystemDLL("user32.dll")
+	user32                   = windows.NewLazySystemDLL("user32.dll")
 	procSystemParametersInfo = user32.NewProc("SystemParametersInfoW")
 )
 

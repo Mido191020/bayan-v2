@@ -16,9 +16,9 @@ import (
 )
 
 type unixSession struct {
-	ptm   *os.File
-	cmd   *exec.Cmd
-	mu    sync.Mutex
+	ptm    *os.File
+	cmd    *exec.Cmd
+	mu     sync.Mutex
 	closed bool
 }
 
