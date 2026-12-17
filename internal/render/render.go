@@ -99,11 +99,12 @@ func (r *Renderer) IsSyncActive() bool {
 // Under A11yMode, zero runes in U+FE70..FEFF are emitted.
 func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 	dst = dst[:0]
+	var paragraph paragraphDirection
 	for y := 0; y < g.Rows; y++ {
 		r.rowBuf = g.RowRunes(y, r.rowBuf)
 		if len(r.rowBuf) > 0 {
 			r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
-			dst = r.appendPlainRow(dst)
+			dst = r.appendPlainRow(dst, paragraph.forRow(g, y, r))
 		}
 		if y+1 < g.Rows {
 			dst = append(dst, '\n')
@@ -112,13 +113,14 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 	return dst
 }
 
-func (r *Renderer) appendPlainRow(dst []byte) []byte {
+func (r *Renderer) appendPlainRow(dst []byte, dir bidi.ParagraphDir) []byte {
 	if r.A11yMode || bidi.IsASCIIRunes(r.sanBuf) {
 		for _, ch := range r.sanBuf {
 			dst = utf8.AppendRune(dst, ch)
 		}
 		return dst
 	}
+	var budget bidi.IsolateBudget
 	segs := isolate.SplitBarriers(string(r.sanBuf))
 	hasTable := slices.Contains(segs, "│")
 	for _, seg := range segs {
@@ -131,14 +133,14 @@ func (r *Renderer) appendPlainRow(dst []byte) []byte {
 			dst = append(dst, ' ')
 			seg = seg[1:]
 		}
-		dst = r.appendSegment(dst, seg, hasTable)
+		dst = r.appendSegment(dst, seg, hasTable, dir, &budget)
 	}
 	return dst
 }
 
-func (r *Renderer) appendSegment(dst []byte, seg string, hasTable bool) []byte {
-	r.unshapeBuf = shaper.UnshapePresentationForms([]rune(isolate.PreIsolate(seg)), r.unshapeBuf)
-	vis, _ := r.shapeVisual()
+func (r *Renderer) appendSegment(dst []byte, seg string, hasTable bool, dir bidi.ParagraphDir, budget *bidi.IsolateBudget) []byte {
+	r.unshapeBuf = shaper.UnshapePresentationForms([]rune(isolate.PreIsolateLimit(seg, budget.Remaining())), r.unshapeBuf)
+	vis, _ := r.shapeVisual(dir, budget)
 	for _, ch := range vis {
 		if !isDirectionControl(ch) {
 			dst = utf8.AppendRune(dst, ch)
@@ -156,13 +158,13 @@ func isDirectionControl(ch rune) bool {
 	return (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069)
 }
 
-func (r *Renderer) shapeVisual() ([]rune, []shaper.ShapedGlyph) {
+func (r *Renderer) shapeVisual(dir bidi.ParagraphDir, budget *bidi.IsolateBudget) ([]rune, []shaper.ShapedGlyph) {
 	glyphs := shaper.Shape(r.unshapeBuf, &r.shapeScr)
 	r.visBuf = r.visBuf[:0]
 	for _, gl := range glyphs {
 		r.visBuf = append(r.visBuf, gl.Rune)
 	}
-	vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, r.Dir, &r.bidiScr)
+	vis, _ := budget.Reorder(r.visBuf, dir, &r.bidiScr)
 	return vis, glyphs
 }
 
@@ -189,27 +191,23 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	if r.IsSyncActive() {
 		return dst
 	}
+	var paragraph paragraphDirection
 	var state ansiState
+	if g.CloseLink {
+		dst = appendOSC8(dst, grid.Hyperlink{})
+		g.CloseLink = false
+	}
 	for y := 0; y < g.Rows; y++ {
-		if !g.IsDirty(y) {
+		// Editing the paragraph head can change the base direction of every continuation.
+		if !g.IsDirty(y) && !g.IsDirty(g.ParagraphStart(y)) {
 			continue
 		}
 		dst = append(dst, "\x1b["...)
 		dst = strconv.AppendInt(dst, int64(y+1), 10)
 		dst = append(dst, ";1H\x1b[0K"...)
 
-		if r.columns == nil {
-			r.columns = make([]int, 0, g.Cols)
-		}
-		r.rowBuf, r.columns = g.RowRunesWithColumns(y, r.rowBuf, r.columns)
-		if len(r.rowBuf) == 0 {
+		if !r.prepareRow(g, y) {
 			continue
-		}
-		r.ctrlBuf = security.SanitizeControlRunes(r.rowBuf, r.ctrlBuf)
-		r.sanBuf = security.SanitizeRunes(r.ctrlBuf, r.sanBuf)
-		r.columns = sanitizedColumns(r.columns, r.rowBuf, r.sanBuf)
-		if isFenceRunes(r.sanBuf) {
-			_ = r.isolator.ProcessLine(string(r.sanBuf))
 		}
 		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
 		if r.A11yMode || r.ExplicitBypass || r.isolator.InFence || bidi.IsASCIIRunes(r.sanBuf) {
@@ -218,7 +216,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			}
 			continue
 		}
-		dst = r.appendVisualRow(dst, row, &state)
+		dst = r.appendVisualRow(dst, row, &state, paragraph.forRow(g, y, r))
 	}
 	g.ClearDirty()
 	if state.link != (unique.Handle[grid.Hyperlink]{}) {
@@ -230,9 +228,27 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	return dst
 }
 
+func (r *Renderer) prepareRow(g *grid.Grid, y int) bool {
+	if r.columns == nil {
+		r.columns = make([]int, 0, g.Cols)
+	}
+	r.rowBuf, r.columns = g.RowRunesWithColumns(y, r.rowBuf, r.columns)
+	if len(r.rowBuf) == 0 {
+		return false
+	}
+	r.ctrlBuf = security.SanitizeControlRunes(r.rowBuf, r.ctrlBuf)
+	r.sanBuf = security.SanitizeRunes(r.ctrlBuf, r.sanBuf)
+	r.columns = sanitizedColumns(r.columns, r.rowBuf, r.sanBuf)
+	if isFenceRunes(r.sanBuf) {
+		_ = r.isolator.ProcessLine(string(r.sanBuf))
+	}
+	return true
+}
+
 type ansiState struct {
-	style unique.Handle[grid.Style]
-	link  unique.Handle[grid.Hyperlink]
+	fragments map[uint64]int
+	style     unique.Handle[grid.Style]
+	link      unique.Handle[grid.Hyperlink]
 }
 
 func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src int, ch rune) []byte {
@@ -243,14 +259,18 @@ func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src 
 			state.style = cell.Style
 		}
 		if cell.Link != state.link {
-			dst = appendOSC8(dst, valueOrZero(cell.Link))
+			lk := valueOrZero(cell.Link)
+			if lk.Span != 0 && state.fragments[lk.Span] > 0 {
+				lk.ID = "b" + strconv.FormatUint(lk.Span, 36)
+			}
+			dst = appendOSC8(dst, lk)
 			state.link = cell.Link
 		}
 	}
 	return utf8.AppendRune(dst, ch)
 }
 
-func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState) []byte {
+func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState, dir bidi.ParagraphDir) []byte {
 	r.unshapeBuf = shaper.UnshapePresentationForms(r.sanBuf, r.unshapeBuf)
 	// Each lam-alef presentation form expands into two runes from one cell.
 	if extra := len(r.unshapeBuf) - len(r.sanBuf); extra > 0 {
@@ -264,22 +284,62 @@ func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState
 			}
 		}
 	}
-	vis, glyphs := r.shapeVisual()
+	var budget bidi.IsolateBudget
+	vis, glyphs := r.shapeVisual(dir, &budget)
 	order := r.bidiScr.VisualOrder()
+	state.countFragments(row, r.columns, vis, glyphs, order)
 	for vIdx, ch := range vis {
+		if !isDirectionControl(ch) {
+			dst = state.appendRune(dst, row, r.columns, visualSource(vIdx, glyphs, order), ch)
+		}
+	}
+	if valueOrZero(state.link).URI != "" {
+		dst = appendOSC8(dst, grid.Hyperlink{})
+		state.link = unique.Handle[grid.Hyperlink]{}
+	}
+	clear(state.fragments)
+	return dst
+}
+
+func visualSource(i int, glyphs []shaper.ShapedGlyph, order []int) int {
+	if i < len(order) && order[i] >= 0 && order[i] < len(glyphs) {
+		return int(glyphs[order[i]].SourceIdx)
+	}
+	return i
+}
+
+// Count additional visual fragments relative to logical runs. A gap
+// already present in the source (e.g. a tab) does not require an ID.
+func (state *ansiState) countFragments(row []grid.Cell, cols []int, vis []rune, glyphs []shaper.ShapedGlyph, order []int) {
+	var last uint64
+	for _, col := range cols {
+		span := valueOrZero(row[col].Link).Span
+		if span != 0 && span != last {
+			if state.fragments == nil {
+				state.fragments = make(map[uint64]int)
+			}
+			state.fragments[span]--
+		}
+		last = span
+	}
+	if len(state.fragments) == 0 {
+		return
+	}
+	last = 0
+	for i, ch := range vis {
 		if isDirectionControl(ch) {
 			continue
 		}
-		srcIdx := vIdx
-		if vIdx < len(order) {
-			gIdx := order[vIdx]
-			if gIdx >= 0 && gIdx < len(glyphs) {
-				srcIdx = int(glyphs[gIdx].SourceIdx)
-			}
+		src := visualSource(i, glyphs, order)
+		if src < 0 || src >= len(cols) {
+			continue
 		}
-		dst = state.appendRune(dst, row, r.columns, srcIdx, ch)
+		span := valueOrZero(row[cols[src]].Link).Span
+		if span != 0 && span != last {
+			state.fragments[span]++
+		}
+		last = span
 	}
-	return dst
 }
 
 // Unwritten grid cells have zero handles, which represent the default style and no link.
@@ -333,6 +393,9 @@ func appendColor(dst []byte, color uint32, base int64) []byte {
 }
 
 func appendOSC8(dst []byte, lk grid.Hyperlink) []byte {
+	if !security.ValidateOSC8URI(lk.URI) || !security.ValidateOSC8ID(lk.ID) {
+		lk = grid.Hyperlink{}
+	}
 	dst = append(dst, "\x1b]8;"...)
 	if lk.ID != "" {
 		dst = append(dst, "id="...)

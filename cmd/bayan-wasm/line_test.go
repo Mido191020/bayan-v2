@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRenderLineControls(t *testing.T) {
 	const safe = sanitize | preserve
@@ -20,6 +23,16 @@ func TestRenderLineControls(t *testing.T) {
 	} {
 		if got := renderLine(tc.in, tc.cols, tc.flags); got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestIsolatesAcrossRuns(t *testing.T) {
+	for _, sep := range []string{"|", "\x1b[0m"} {
+		in := strings.Repeat("\u2066א A\u2069"+sep, 40)
+		want := strings.Repeat("א A"+sep, 32) + strings.Repeat("A א"+sep, 8)
+		if got := renderLine(in, 0, preserve|barriers); got != want {
+			t.Errorf("separator %q: got %q, want %q", sep, got, want)
 		}
 	}
 }

@@ -3,8 +3,9 @@ package isolate
 import "strings"
 
 const (
-	LRI = '\u2066'
-	PDI = '\u2069'
+	maxIsolatesPerLine = 32
+	LRI                = '\u2066'
+	PDI                = '\u2069'
 )
 
 // Isolator tracks multi-line code fence state across lines (16 bytes).
@@ -102,18 +103,41 @@ func isISODate(s string) bool {
 
 // PreIsolate wraps inline technical tokens (URLs, paths, flags, ISO dates, `code`) in LRI...PDI.
 func PreIsolate(line string) string {
-	if line == "" {
-		return ""
+	return PreIsolateLimit(line, maxIsolatesPerLine)
+}
+
+// PreIsolateLimit reserves space for explicit isolates before adding LTR spans.
+func PreIsolateLimit(line string, remaining int) string {
+	return wrapTokens(line, min(remaining, maxIsolatesPerLine)-explicitIsolates(line))
+}
+
+func explicitIsolates(line string) int {
+	count := 0
+	for _, r := range line {
+		if r >= LRI && r < PDI {
+			count++
+		}
+	}
+	return count
+}
+
+func wrapTokens(line string, remaining int) string {
+	if remaining <= 0 || line == "" {
+		return line
 	}
 	var b strings.Builder
 	b.Grow(len(line) + 16)
 	// Keep adjacent command arguments in one LTR span. Separate isolates
 	// would be reordered as independent neutrals in an RTL paragraph.
 	written := 0
-	writeToken := func(start, end int) {
+	writeToken := func(start, end int) bool {
 		if written > 0 && line[written:start] == " " {
 			b.WriteByte(' ')
 		} else {
+			if remaining == 0 {
+				return false
+			}
+			remaining--
 			if written > 0 {
 				b.WriteRune(PDI)
 			}
@@ -122,6 +146,7 @@ func PreIsolate(line string) string {
 		}
 		b.WriteString(line[start:end])
 		written = end
+		return true
 	}
 	for i := 0; i < len(line); {
 		n := tokenLength(line, i)
@@ -129,7 +154,9 @@ func PreIsolate(line string) string {
 			i++
 			continue
 		}
-		writeToken(i, i+n)
+		if !writeToken(i, i+n) {
+			break
+		}
 		i += n
 	}
 	if written == 0 {

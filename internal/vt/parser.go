@@ -43,6 +43,7 @@ type Parser struct {
 	entry        []byte
 	oscBuf       []byte
 	params       [MaxCSIParams]int
+	linkSerial   uint64
 	paramCount   int
 	curParam     int
 	ScrollTop    int
@@ -356,28 +357,29 @@ func (p *Parser) dispatchOSC() {
 	}
 	s := string(p.oscBuf)
 	if strings.HasPrefix(s, "8;") {
-		rest := s[2:]
-		sep := strings.IndexByte(rest, ';')
-		if sep < 0 {
-			return
-		}
-		params := rest[:sep]
-		uri := rest[sep+1:]
-		if uri == "" {
-			p.curLink = unique.Make(grid.Hyperlink{})
-			return
-		}
-		if !security.ValidateOSC8URI(uri) {
+		// Invalid replacements must not leave the previous link active.
+		p.curLink = unique.Make(grid.Hyperlink{})
+		params, uri, ok := strings.Cut(s[2:], ";")
+		if !ok || uri == "" || !security.ValidateOSC8URI(uri) {
 			return
 		}
 		var id string
-		for _, kv := range strings.Split(params, ":") {
-			if strings.HasPrefix(kv, "id=") {
-				id = kv[3:]
+		for kv := range strings.SplitSeq(params, ":") {
+			if v, found := strings.CutPrefix(kv, "id="); found {
+				id = v
 				break
 			}
 		}
-		p.curLink = unique.Make(grid.Hyperlink{URI: uri, ID: id})
+		if !security.ValidateOSC8ID(id) {
+			return
+		}
+		// Avoid retaining a large OSC parameter string through a short substring.
+		link := grid.Hyperlink{URI: strings.Clone(uri), ID: strings.Clone(id)}
+		if id == "" {
+			p.linkSerial++
+			link.Span = p.linkSerial
+		}
+		p.curLink = unique.Make(link)
 		return
 	}
 	if strings.HasPrefix(s, "52;") {

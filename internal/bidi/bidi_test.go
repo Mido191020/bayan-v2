@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/Mido191020/bayan-v2/internal/ucd"
 )
 
 func TestSWARASCII(t *testing.T) {
@@ -68,5 +70,57 @@ func BenchmarkEuropeanTerminators(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+func TestIsolateLimit(t *testing.T) {
+	for _, open := range []string{"\u2066", "\u2067", "\u2068"} {
+		for _, tc := range []struct {
+			pairs int
+			want  uint8
+		}{{32, 0}, {40, 1}} {
+			input := []rune(strings.Repeat(open+"א\u2069", tc.pairs))
+			var scratch Scratch
+			vis, base := ReorderLogicalToVisual(input, DirAuto, &scratch)
+			if base != tc.want {
+				t.Errorf("%q x%d: paragraph direction %d, want %d", open, tc.pairs, base, tc.want)
+			}
+			if len(input) != len(vis) {
+				t.Fatalf("lost source positions: %d != %d", len(vis), len(input))
+			}
+			for i, pos := range scratch.VisualOrder() {
+				if input[pos] != vis[i] {
+					t.Fatal("incorrect source index")
+				}
+			}
+		}
+	}
+}
+
+func TestNestedIsolateLimit(t *testing.T) {
+	var input []ucd.BidiClass
+	for range 40 {
+		input = append(input, ucd.BidiLRI)
+	}
+	input = append(input, ucd.BidiL)
+	for range 40 {
+		input = append(input, ucd.BidiPDI, ucd.BidiL)
+	}
+	levels, _, _ := ReorderClasses(input, DirLTR, nil)
+	// Each LRI advances two levels. The first eight PDI close ignored openers.
+	for i := 0; i <= 40; i++ {
+		if want := 2 * min(32, 40-i); int(levels[40+2*i]) != want {
+			t.Fatalf("after %d closers, level=%d want %d", i, levels[40+2*i], want)
+		}
+	}
+}
+
+func BenchmarkASCII80(b *testing.B) {
+	in := []rune(strings.Repeat("0123456789", 8))
+	var s Scratch
+	ReorderLogicalToVisual(in, DirAuto, &s)
+	b.ReportAllocs()
+	for b.Loop() {
+		ReorderLogicalToVisual(in, DirAuto, &s)
 	}
 }

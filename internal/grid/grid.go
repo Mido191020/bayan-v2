@@ -17,8 +17,9 @@ type Style struct {
 
 // Hyperlink represents an OSC 8 hyperlink (interned via unique.Handle).
 type Hyperlink struct {
-	URI string
-	ID  string
+	URI  string
+	ID   string
+	Span uint64 // Parser-local serial for anonymous OSC 8 spans.
 }
 
 // Cell is 24 bytes (pointer-first, zero padding).
@@ -40,6 +41,7 @@ const leadingControls = -1 // Row prefix, before the first cell.
 type Grid struct {
 	Cells           []Cell
 	marks, altMarks []rowMarks
+	wraps, altWraps []uint8
 	Scrollback      [][]Cell
 	scrollMarks     []rowMarks
 	AltCells        []Cell
@@ -58,6 +60,7 @@ type Grid struct {
 	ScrollbackBytes int
 	PendingWrap     bool
 	AltActive       bool
+	CloseLink       bool // RIS requires an explicit OSC 8 close even with an empty screen.
 }
 
 const (
@@ -114,6 +117,7 @@ func New(cols, rows int) *Grid {
 		Cells:       make([]Cell, cols*rows),
 		MaxScroll:   10000,
 		marks:       make([]rowMarks, rows),
+		wraps:       make([]uint8, rows),
 		DirtyRows:   make([]uint64, (rows+63)/64),
 	}
 }
@@ -125,9 +129,7 @@ func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handl
 		return
 	}
 	if g.PendingWrap {
-		g.PendingWrap = false
-		g.CursorX = g.LeftMargin
-		g.lineFeed()
+		g.softWrap()
 	}
 	if g.CursorX >= g.Cols {
 		g.CursorX = g.Cols - 1
@@ -207,6 +209,7 @@ func (g *Grid) lineFeed() {
 func (g *Grid) NewLine() {
 	g.PendingWrap = false
 	g.lineFeed()
+	g.wraps[g.CursorY] = 0
 }
 
 // CarriageReturn moves cursor to LeftMargin (CR).
@@ -224,6 +227,8 @@ func (g *Grid) InsertLines(n int) {
 	n = min(n, end-top)
 	copy(g.Cells[(top+n)*g.Cols:end*g.Cols], g.Cells[top*g.Cols:end*g.Cols])
 	clear(g.Cells[top*g.Cols : (top+n)*g.Cols])
+	copy(g.wraps[top+n:end], g.wraps[top:end])
+	clear(g.wraps[top:min(top+n+1, end)])
 	copy(g.marks[top+n:end], g.marks[top:end])
 	clear(g.marks[top : top+n])
 	for r := top; r < end; r++ {
@@ -257,6 +262,8 @@ func (g *Grid) ScrollUp(n int) {
 		if !g.AltActive && top == 0 {
 			g.saveTopRow()
 		}
+		copy(g.wraps[top:bot], g.wraps[top+1:bot+1])
+		g.wraps[bot] = 0
 		copy(g.marks[top:bot], g.marks[top+1:bot+1])
 		g.marks[bot] = nil
 		copy(g.Cells[top*g.Cols:bot*g.Cols], g.Cells[(top+1)*g.Cols:(bot+1)*g.Cols])
@@ -325,6 +332,7 @@ func (g *Grid) EnterAltScreen() {
 	}
 	g.SavedX = g.CursorX
 	g.SavedY = g.CursorY
+	g.altWraps, g.wraps = g.wraps, make([]uint8, g.Rows)
 	g.altMarks, g.marks = g.marks, make([]rowMarks, g.Rows)
 	g.AltCells = make([]Cell, len(g.Cells))
 	copy(g.AltCells, g.Cells)
@@ -348,9 +356,11 @@ func (g *Grid) ExitAltScreen() {
 	if len(g.AltCells) == len(g.Cells) {
 		copy(g.Cells, g.AltCells)
 		g.marks = g.altMarks
+		g.wraps = g.altWraps
 	}
 	g.AltCells = nil
 	g.altMarks = nil
+	g.altWraps = nil
 	g.CursorX = g.SavedX
 	g.CursorY = g.SavedY
 	g.PendingWrap = false
@@ -383,8 +393,10 @@ func (g *Grid) Resize(cols, rows int) {
 		}
 		return newCells, newMarks
 	}
+	g.wraps = make([]uint8, rows)
 	g.Cells, g.marks = resizeScreen(g.Cells, g.marks)
 	if g.AltActive {
+		g.altWraps = make([]uint8, rows)
 		g.AltCells, g.altMarks = resizeScreen(g.AltCells, g.altMarks)
 		g.SavedX = min(g.SavedX, cols-1)
 		g.SavedY = min(g.SavedY, rows-1)
@@ -414,6 +426,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 	case 0:
 		g.EraseInLine(0)
 		for r := g.CursorY + 1; r < g.Rows; r++ {
+			g.wraps[r] = 0
 			g.marks[r] = nil
 			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
 			for i := range row {
@@ -423,6 +436,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 		}
 	case 1:
 		for r := 0; r < g.CursorY; r++ {
+			g.wraps[r] = 0
 			g.marks[r] = nil
 			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
 			for i := range row {
@@ -432,6 +446,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 		}
 		g.EraseInLine(1)
 	case 2, 3:
+		clear(g.wraps)
 		clear(g.marks)
 		for i := range g.Cells {
 			g.Cells[i] = Cell{}
@@ -454,6 +469,7 @@ func (g *Grid) EraseInLine(mode int) {
 	}
 	row := g.Cells[g.CursorY*g.Cols : (g.CursorY+1)*g.Cols]
 	if mode == 1 || mode == 2 || (mode == 0 && g.CursorX == 0) {
+		g.wraps[g.CursorY] = 0
 		delete(g.marks[g.CursorY], leadingControls)
 	}
 	switch mode {
@@ -478,10 +494,13 @@ func (g *Grid) EraseInLine(mode int) {
 
 // Reset resets the grid to its initial empty state (RIS).
 func (g *Grid) Reset() {
+	g.CloseLink = true
+	clear(g.wraps)
 	clear(g.marks)
 	g.AltActive = false
 	g.AltCells = nil
 	g.altMarks = nil
+	g.altWraps = nil
 	for i := range g.Cells {
 		g.Cells[i] = Cell{}
 	}

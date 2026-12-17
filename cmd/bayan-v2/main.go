@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/Mido191020/bayan-v2/internal/engine"
 )
@@ -65,12 +67,14 @@ func run(args []string) int {
 	}
 
 run:
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
 	cols, rows := engine.GetTerminalSize()
 	restore := engine.EnableRawMode()
 	defer restore()
 
 	eng := engine.New()
-	code, err := eng.Run(context.Background(), engine.RunConfig{
+	code, err := eng.Run(ctx, engine.RunConfig{
 		Args:   args,
 		Cols:   cols,
 		Rows:   rows,

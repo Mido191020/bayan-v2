@@ -28,6 +28,7 @@ func renderLine(line string, cols, flags uint32) string {
 	var out strings.Builder
 	var shape shaper.Scratch
 	var reorder bidi.Scratch
+	var budget bidi.IsolateBudget
 	var cells int64
 	clipped := false
 	for len(line) > 0 {
@@ -43,7 +44,7 @@ func renderLine(line string, cols, flags uint32) string {
 			if clipped {
 				break
 			}
-			visual := visualRun(part, flags, &shape, &reorder)
+			visual := visualRun(part, flags, &shape, &reorder, &budget)
 			cells, clipped = writeClusters(&out, visual, cells, int64(cols))
 		}
 		if !esc {
@@ -59,7 +60,7 @@ func renderLine(line string, cols, flags uint32) string {
 	return out.String()
 }
 
-func visualRun(part string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch) string {
+func visualRun(part string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch, budget *bidi.IsolateBudget) string {
 	runes := shaper.UnshapePresentationForms([]rune(part), nil)
 	if flags&a11y == 0 {
 		glyphs := shaper.Shape(runes, shape)
@@ -67,7 +68,7 @@ func visualRun(part string, flags uint32, shape *shaper.Scratch, reorder *bidi.S
 		for _, g := range glyphs {
 			runes = append(runes, g.Rune)
 		}
-		runes, _ = bidi.ReorderLogicalToVisual(runes, bidi.ParagraphDir(flags&3), reorder)
+		runes, _ = budget.Reorder(runes, bidi.ParagraphDir(flags&3), reorder)
 		runes = slices.DeleteFunc(runes, func(r rune) bool {
 			return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
 		})

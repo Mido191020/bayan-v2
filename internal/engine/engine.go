@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -376,17 +377,24 @@ func GetTerminalSize() (int, int) {
 }
 
 // EnableRawMode puts the host terminal into raw/VT mode and returns a restore function.
-// When VTE_VERSION is set, it emits CSI 8 l (Explicit Mode) on startup and restores CSI 8 h on exit.
+// Explicit mode prevents the host from reordering already visual text.
 func EnableRawMode() func() {
-	rawRestore := pty.EnableRawMode()
-	vte := os.Getenv("VTE_VERSION") != ""
-	if vte {
-		_, _ = os.Stdout.WriteString("\x1b[8l")
+	restore := pty.EnableRawMode()
+	if os.Getenv("BAYAN_ACTIVE") == "1" || os.Getenv("TERM") == "dumb" || !terminalOutput() {
+		return restore
+	}
+	program := strings.ToLower(os.Getenv("TERM_PROGRAM"))
+	explicit := os.Getenv("VTE_VERSION") != "" || program == "mintty" || program == "swiftterm" || program == "tecolot" || os.Getenv("TERM") == "mintty"
+	if explicit {
+		_, _ = os.Stdout.WriteString("\x1b[8l\x1b[1 k")
 	}
 	return func() {
-		if vte {
-			_, _ = os.Stdout.WriteString("\x1b[8h")
+		const closeLink = "\x1b]8;;\x1b\\"
+		if explicit {
+			_, _ = os.Stdout.WriteString(closeLink + "\x1b[8h\x1b[0 k")
+		} else {
+			_, _ = os.Stdout.WriteString(closeLink)
 		}
-		rawRestore()
+		restore()
 	}
 }

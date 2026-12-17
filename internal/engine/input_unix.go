@@ -31,3 +31,8 @@ func readInputFile(ctx context.Context, f *os.File, p []byte) (int, error) {
 	}
 	return 0, ctx.Err()
 }
+
+func terminalOutput() bool {
+	_, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ)
+	return err == nil
+}
