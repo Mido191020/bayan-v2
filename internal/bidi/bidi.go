@@ -139,6 +139,15 @@ func (b *IsolateBudget) limit(classes []ucd.BidiClass) {
 	}
 }
 
+func (b *IsolateBudget) classify(logical []rune, scr *Scratch) {
+	scr.classes = growSlice(scr.classes, len(logical))
+	for i, r := range logical {
+		scr.classes[i] = ucd.LookupBidi(r)
+	}
+
+	b.limit(scr.classes)
+}
+
 // Reorder applies ReorderLogicalToVisual to one segment of the current row.
 func (b *IsolateBudget) Reorder(logical []rune, dir ParagraphDir, scr *Scratch) ([]rune, uint8) {
 	if scr == nil {
@@ -156,12 +165,7 @@ func (b *IsolateBudget) Reorder(logical []rune, dir ParagraphDir, scr *Scratch) 
 		return scr.visual, 0
 	}
 
-	scr.classes = growSlice(scr.classes, n)
-	for i, r := range logical {
-		scr.classes[i] = ucd.LookupBidi(r)
-	}
-
-	b.limit(scr.classes)
+	b.classify(logical, scr)
 	levels, order, paraLevel := reorderWithClasses(logical, scr.classes, dir, scr)
 	restoreClusters(logical, order)
 	scr.visual = growSlice(scr.visual, n)
@@ -431,13 +435,25 @@ func (scr *Scratch) reverseLevel(lv uint8) {
 	}
 }
 
+// FirstStrong returns the UAX #9 P2 direction outside isolate scopes.
+// A neutral head leaves direction automatic for soft-wrapped continuations.
+func (scr *Scratch) FirstStrong(runes []rune) ParagraphDir {
+	var budget IsolateBudget
+	budget.classify(runes, scr)
+	return firstStrong(scr.classes)
+}
+
 func resolveParagraphLevel(classes []ucd.BidiClass, dir ParagraphDir) uint8 {
 	if dir == DirLTR {
 		return 0
 	}
-	if dir == DirRTL {
+	if dir == DirRTL || firstStrong(classes) == DirRTL {
 		return 1
 	}
+	return 0
+}
+
+func firstStrong(classes []ucd.BidiClass) ParagraphDir {
 	isoDepth := 0
 	for _, c := range classes {
 		switch c {
@@ -449,15 +465,15 @@ func resolveParagraphLevel(classes []ucd.BidiClass, dir ParagraphDir) uint8 {
 			}
 		case ucd.BidiL:
 			if isoDepth == 0 {
-				return 0
+				return DirLTR
 			}
 		case ucd.BidiR, ucd.BidiAL:
 			if isoDepth == 0 {
-				return 1
+				return DirRTL
 			}
 		}
 	}
-	return 0
+	return DirAuto
 }
 
 func isExplicitOrBN(c ucd.BidiClass) bool {

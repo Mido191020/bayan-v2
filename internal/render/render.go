@@ -31,6 +31,7 @@ var bufPool = sync.Pool{
 
 // Renderer renders a Grid into ANSI/UTF-8 bytes using pooled *[]byte buffers.
 type Renderer struct {
+	fragmentIDs    map[uint64]string
 	syncTimer      *time.Timer
 	OnSyncEnd      func()
 	rowBuf         []rune
@@ -103,7 +104,8 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 	for y := 0; y < g.Rows; y++ {
 		r.rowBuf = g.RowRunes(y, r.rowBuf)
 		if len(r.rowBuf) > 0 {
-			r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+			r.ctrlBuf = security.SanitizeControlRunes(r.rowBuf, r.ctrlBuf)
+			r.sanBuf = security.SanitizeRunes(r.ctrlBuf, r.sanBuf)
 			dst = r.appendPlainRow(dst, paragraph.forRow(g, y, r))
 		}
 		if y+1 < g.Rows {
@@ -192,7 +194,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		return dst
 	}
 	var paragraph paragraphDirection
-	state := ansiState{cells: g.Cells}
+	state := r.frameLinks(g)
 	if g.CloseLink {
 		dst = appendOSC8(dst, grid.Hyperlink{})
 		g.CloseLink = false
@@ -220,12 +222,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		dst = r.appendVisualRow(dst, row, &state, paragraph.forRow(g, y, r))
 	}
 	g.ClearDirty()
-	if state.link != (unique.Handle[grid.Hyperlink]{}) {
-		dst = append(dst, "\x1b]8;;\x1b\\"...)
-	}
-	if state.style != (unique.Handle[grid.Style]{}) {
-		dst = append(dst, "\x1b[0m"...)
-	}
+	r.fragmentIDs = state.generated
 	return dst
 }
 
@@ -252,23 +249,68 @@ type ansiState struct {
 	fragments map[uint64]int
 	style     unique.Handle[grid.Style]
 	link      unique.Handle[grid.Hyperlink]
-	cells     []grid.Cell
 }
 
-// Index explicit IDs only when a split actually needs a generated ID.
-// Include clean rows so partial repaints make the same choice.
+// Avoid indexing the full screen when no anonymous link needs rendering.
+func hasDirtySpan(g *grid.Grid) bool {
+	for y := 0; y < g.Rows; y++ {
+		if !g.IsDirty(y) {
+			continue
+		}
+		for _, cell := range g.Cells[y*g.Cols : (y+1)*g.Cols] {
+			if valueOrZero(cell.Link).Span != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Retain generated IDs only for visible spans, including clean rows.
+// A later write can turn a previously painted single-row link into a wrap.
+func (r *Renderer) frameLinks(g *grid.Grid) ansiState {
+	var state ansiState
+	if len(r.fragmentIDs) == 0 && !hasDirtySpan(g) {
+		return state
+	}
+	state.reserved = make(map[string]bool)
+	first := make(map[uint64]int)
+	for i, cell := range g.Cells {
+		lk := valueOrZero(cell.Link)
+		if lk.ID != "" {
+			state.reserved[lk.ID] = true
+		}
+		if _, seen := first[lk.Span]; lk.Span != 0 && !seen {
+			first[lk.Span] = i / g.Cols
+		}
+	}
+	state.generated = make(map[uint64]string)
+	for i, cell := range g.Cells {
+		span := valueOrZero(cell.Link).Span
+		if span == 0 {
+			continue
+		}
+		y := i / g.Cols
+		old := r.fragmentIDs[span]
+		if old != "" && !state.reserved[old] {
+			state.generated[span] = old
+			continue
+		}
+		if old != "" || y != first[span] {
+			state.fragmentID(span)
+			g.MarkDirty(first[span])
+			g.MarkDirty(y)
+		}
+	}
+	return state
+}
+
 func (state *ansiState) fragmentID(span uint64) string {
 	if id := state.generated[span]; id != "" {
 		return id
 	}
-	if state.reserved == nil {
+	if state.generated == nil {
 		state.generated = make(map[uint64]string)
-		state.reserved = make(map[string]bool)
-		for _, cell := range state.cells {
-			if id := valueOrZero(cell.Link).ID; id != "" {
-				state.reserved[id] = true
-			}
-		}
 	}
 	base := "b" + strconv.FormatUint(span, 36)
 	id := base
@@ -288,7 +330,7 @@ func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src 
 		}
 		if cell.Link != state.link {
 			lk := valueOrZero(cell.Link)
-			if lk.Span != 0 && state.fragments[lk.Span] > 0 {
+			if lk.Span != 0 && (state.generated[lk.Span] != "" || state.fragments[lk.Span] > 0) {
 				lk.ID = state.fragmentID(lk.Span)
 			}
 			dst = appendOSC8(dst, lk)
@@ -330,6 +372,10 @@ func (state *ansiState) endRow(dst []byte) []byte {
 	if valueOrZero(state.link).URI != "" {
 		dst = appendOSC8(dst, grid.Hyperlink{})
 		state.link = unique.Handle[grid.Hyperlink]{}
+	}
+	if state.style != (unique.Handle[grid.Style]{}) {
+		dst = append(dst, "\x1b[0m"...)
+		state.style = unique.Handle[grid.Style]{}
 	}
 	return dst
 }

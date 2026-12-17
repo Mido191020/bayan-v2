@@ -101,3 +101,27 @@ func TestBreakingWrappedParagraph(t *testing.T) {
 		}
 	}
 }
+
+func TestWrappedNeutralHead(t *testing.T) {
+	for _, head := range []string{"1234", "----", "    ", "\x01\u202e12", "\u2066AB\u2069"} {
+		t.Run(head, func(t *testing.T) {
+			g := grid.New(4, 2)
+			st, lk := unique.Make(grid.Style{}), unique.Make(grid.Hyperlink{})
+			for _, ch := range head + "اب A" {
+				g.PutRune(ch, 1, st, lk)
+			}
+			const want = "A \ufe8f\ufe8d"
+			r := new(Renderer)
+			if got := string(r.RenderGrid(g, nil)); !strings.HasSuffix(got, "\n"+want) || strings.ContainsRune(got, '\x01') {
+				t.Errorf("plain output %q, want continuation %q", got, want)
+			}
+			if got := string(r.RenderANSI(g, nil)); !strings.Contains(got, want) || strings.ContainsAny(got, "\x01\u202e") {
+				t.Errorf("ANSI output %q", got)
+			}
+			g.MarkDirty(1)
+			if got := string(r.RenderANSI(g, nil)); !strings.Contains(got, want) {
+				t.Errorf("partial repaint %q", got)
+			}
+		})
+	}
+}

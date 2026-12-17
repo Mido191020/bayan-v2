@@ -228,7 +228,10 @@ func (g *Grid) InsertLines(n int) {
 	copy(g.Cells[(top+n)*g.Cols:end*g.Cols], g.Cells[top*g.Cols:end*g.Cols])
 	clear(g.Cells[top*g.Cols : (top+n)*g.Cols])
 	copy(g.wraps[top+n:end], g.wraps[top:end])
-	clear(g.wraps[top:min(top+n+1, end)])
+	clear(g.wraps[top : top+n])
+	if top+n < end {
+		g.breakWrap(top + n)
+	}
 	copy(g.marks[top+n:end], g.marks[top:end])
 	clear(g.marks[top : top+n])
 	for r := top; r < end; r++ {
@@ -264,6 +267,9 @@ func (g *Grid) ScrollUp(n int) {
 		}
 		copy(g.wraps[top:bot], g.wraps[top+1:bot+1])
 		g.wraps[bot] = 0
+		if g.wraps[top] > 0 {
+			g.breakWrap(top)
+		}
 		copy(g.marks[top:bot], g.marks[top+1:bot+1])
 		g.marks[bot] = nil
 		copy(g.Cells[top*g.Cols:bot*g.Cols], g.Cells[(top+1)*g.Cols:(bot+1)*g.Cols])
@@ -474,6 +480,9 @@ func (g *Grid) EraseInLine(mode int) {
 	}
 	switch mode {
 	case 0:
+		if g.CursorX > 0 && g.CursorY+1 < g.Rows {
+			g.breakWrap(g.CursorY + 1)
+		}
 		for x := g.CursorX; x < g.Cols; x++ {
 			delete(g.marks[g.CursorY], x)
 			row[x] = Cell{}

@@ -77,8 +77,9 @@ func TestOSC8ContinuationAndClientID(t *testing.T) {
 	for _, prefix := range []string{open + "xxxx", "\x1b]8;id=b1;https://a\axxxx" + closeLink + open} {
 		g := grid.New(4, 2)
 		vt.NewParser(g).Feed([]byte(prefix + "Aא" + closeLink + "ב"))
-		out := string(new(render.Renderer).RenderANSI(g, nil))
-		_, second, _ := strings.Cut(out, "\x1b[2;1H")
+		var r render.Renderer
+		out := string(r.RenderANSI(g, nil))
+		first, second, _ := strings.Cut(out, "\x1b[2;1H")
 		parts := strings.Split(second, "\x1b]8;id=")
 		if len(parts) != 3 {
 			t.Errorf("missing fragment %q", out)
@@ -88,5 +89,52 @@ func TestOSC8ContinuationAndClientID(t *testing.T) {
 		if id == "" || !strings.HasPrefix(parts[2], id+";") || strings.Contains(prefix, "id="+id+";") {
 			t.Errorf("wrong generated ID %q", out)
 		}
+		if prefix == open+"xxxx" {
+			if !strings.Contains(first, "\x1b]8;id="+id+";https://a\x1b\\xxxx") {
+				t.Errorf("wrapped head missing shared ID: %q", out)
+			}
+		} else {
+			g.CursorY = 0
+			g.EraseInLine(2)
+			g.MarkDirty(1)
+			if got := string(r.RenderANSI(g, nil)); strings.Count(got, "\x1b]8;id="+id+";") != 2 {
+				t.Errorf("erasing explicit ID changed generated ID: %q", got)
+			}
+		}
+	}
+}
+
+func TestOSC8WrappedASCII(t *testing.T) {
+	g := grid.New(4, 3)
+	p := vt.NewParser(g)
+	var r render.Renderer
+	p.Feed([]byte("\x1b]8;;https://a\axxxx"))
+	r.RenderANSI(g, nil) // The head is clean when the next write wraps.
+	p.Feed([]byte("yyyyzz"))
+	out := string(r.RenderANSI(g, nil))
+	_, rest, ok := strings.Cut(out, "\x1b]8;id=")
+	id, _, _ := strings.Cut(rest, ";")
+	if !ok || id == "" {
+		t.Fatalf("missing wrapped link: %q", out)
+	}
+	open := "\x1b]8;id=" + id + ";https://a\x1b\\"
+	for _, part := range []string{"xxxx", "yyyy", "zz"} {
+		if !strings.Contains(out, open+part) {
+			t.Errorf("missing fragment %q in %q", part, out)
+		}
+	}
+	g.MarkDirty(2)
+	if got := string(r.RenderANSI(g, nil)); !strings.Contains(got, open+"zz") {
+		t.Fatalf("partial repaint changed ID: %q", got)
+	}
+}
+
+func TestBackgroundResetBeforeEmptyRowErase(t *testing.T) {
+	g := grid.New(8, 2)
+	vt.NewParser(g).Feed([]byte("\x1b[41mX"))
+	g.MarkDirty(1)
+	out := string(new(render.Renderer).RenderANSI(g, nil))
+	if !strings.Contains(out, "\x1b[0m\x1b[2;1H\x1b[0K") {
+		t.Fatalf("background not reset before erase: %q", out)
 	}
 }
