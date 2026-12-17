@@ -251,25 +251,21 @@ func (g *Grid) ScrollUp(n int) {
 	}
 	for k := 0; k < n; k++ {
 		if !g.AltActive && top == 0 {
-			rowCopy := make([]Cell, g.Cols)
-			copy(rowCopy, g.Cells[0:g.Cols])
 			const cellSize = 24
-			maxCells := MaxScrollbackLineBytes / cellSize
-			if len(rowCopy) > maxCells {
-				rowCopy = rowCopy[:maxCells]
-			}
+			size := min(g.Cols, MaxScrollbackLineBytes/cellSize)
+			var rowCopy []Cell
 			marks := g.marks[0]
 			for x := range marks {
-				if x >= len(rowCopy) {
+				if x >= size {
 					delete(marks, x)
 				}
 			}
-			rowBytes := len(rowCopy)*cellSize + marks.bytes()
+			rowBytes := size*cellSize + marks.bytes()
 			for rowBytes > MaxScrollbackLineBytes {
-				x := len(rowCopy) - 1
+				x := size - 1
 				rowBytes -= cellSize + 4*len(marks[x])
 				delete(marks, x)
-				rowCopy = rowCopy[:x]
+				size = x
 			}
 			for len(g.Scrollback) > 0 && (len(g.Scrollback) >= g.MaxScroll || g.ScrollbackBytes+rowBytes > MaxScrollbackBytes) {
 				g.ScrollbackBytes -= len(g.Scrollback[0])*cellSize + g.scrollMarks[0].bytes()
@@ -278,23 +274,25 @@ func (g *Grid) ScrollUp(n int) {
 				if g.ScrollbackBytes < 0 {
 					g.ScrollbackBytes = 0
 				}
-				copy(g.Scrollback, g.Scrollback[1:])
-				g.Scrollback = g.Scrollback[:len(g.Scrollback)-1]
+				rowCopy = g.Scrollback[0]
+				g.Scrollback[0] = nil
+				g.Scrollback = g.Scrollback[1:]
 			}
-			g.Scrollback = append(g.Scrollback, rowCopy)
+			if cap(rowCopy) != size {
+				rowCopy = make([]Cell, size)
+			}
+			copy(rowCopy[:size], g.Cells[:size])
+			g.Scrollback = append(g.Scrollback, rowCopy[:size])
 			g.scrollMarks = append(g.scrollMarks, marks)
 			g.ScrollbackBytes += rowBytes
 		}
 		copy(g.marks[top:bot], g.marks[top+1:bot+1])
 		g.marks[bot] = nil
+		copy(g.Cells[top*g.Cols:bot*g.Cols], g.Cells[(top+1)*g.Cols:(bot+1)*g.Cols])
 		for r := top; r < bot; r++ {
-			copy(g.Cells[r*g.Cols:(r+1)*g.Cols], g.Cells[(r+1)*g.Cols:(r+2)*g.Cols])
 			g.MarkDirty(r)
 		}
-		clearRow := g.Cells[bot*g.Cols : (bot+1)*g.Cols]
-		for i := range clearRow {
-			clearRow[i] = Cell{}
-		}
+		clear(g.Cells[bot*g.Cols : (bot+1)*g.Cols])
 		g.MarkDirty(bot)
 	}
 	// GHSA-w9q4-5jvv-mcv4: clamp cursor

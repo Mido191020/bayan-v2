@@ -67,6 +67,9 @@ jobs:
           go test -race -shuffle=on -vet=all -count=1 ./...
           go test -race -tags=integration -count=1 ./internal/engine
 
+      - name: Check 100 MiB flood memory without race instrumentation
+        run: go test -tags=integration -run '^TestIntegration100MBFloodRSS$' -count=1 ./internal/engine
+
       - name: Run synctest deterministic timer gates
         shell: bash
         env:

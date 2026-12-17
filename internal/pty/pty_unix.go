@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -46,7 +45,7 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 		return nil, fmt.Errorf("pty: TIOCGPTN: %w", err)
 	}
 	ptsName := fmt.Sprintf("/dev/pts/%d", ptsNum)
-	pts, err := os.OpenFile(ptsName, os.O_RDWR, 0)
+	pts, err := os.OpenFile(ptsName, os.O_RDWR, 0) // #nosec G304 -- Only the kernel-provided integer varies under /dev/pts.
 	if err != nil {
 		_ = ptm.Close()
 		return nil, fmt.Errorf("pty: open %s: %w", ptsName, err)
@@ -60,7 +59,7 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 	ws := &unix.Winsize{Row: rows, Col: cols, Xpixel: 0, Ypixel: 0}
 	_ = unix.IoctlSetWinsize(ptmFd, unix.TIOCSWINSZ, ws)
 
-	cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
+	cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...) // #nosec G204 -- Execute the caller-selected command directly without a shell.
 	if len(cfg.Env) > 0 {
 		cmd.Env = cfg.Env
 	}
@@ -98,11 +97,7 @@ func (s *unixSession) Write(p []byte) (int, error) {
 func (s *unixSession) Resize(cols, rows uint16) error {
 	cols, rows = ClampSize(cols, rows)
 	ws := &unix.Winsize{Row: rows, Col: cols}
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, s.ptm.Fd(), uintptr(unix.TIOCSWINSZ), uintptr(unsafe.Pointer(ws)))
-	if errno != 0 {
-		return errno
-	}
-	return nil
+	return unix.IoctlSetWinsize(int(s.ptm.Fd()), unix.TIOCSWINSZ, ws)
 }
 
 func (s *unixSession) Wait() (int, error) {
