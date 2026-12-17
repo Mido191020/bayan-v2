@@ -94,7 +94,7 @@ func (s *chunkedMockSession) Read(p []byte) (int, error) {
 	s.idx++
 	return n, nil
 }
-func (s *chunkedMockSession) Write(p []byte) (int, error)       { return len(p), nil }
+func (s *chunkedMockSession) Write(p []byte) (int, error)    { return len(p), nil }
 func (s *chunkedMockSession) Resize(cols, rows uint16) error { return nil }
 func (s *chunkedMockSession) Wait() (int, error)             { return 0, nil }
 func (s *chunkedMockSession) Close() error                   { return nil }

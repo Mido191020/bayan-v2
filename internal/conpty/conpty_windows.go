@@ -18,22 +18,22 @@ import (
 )
 
 const (
-	stillActive                        = 259
-	loadLibrarySearchSystem32          = 0x00000800
-	procThreadAttributePseudoConsole   = 0x00020016
-	extendedStartupinfoPresent         = 0x00080000
-	createSuspended                    = 0x00000004
+	stillActive                      = 259
+	loadLibrarySearchSystem32        = 0x00000800
+	procThreadAttributePseudoConsole = 0x00020016
+	extendedStartupinfoPresent       = 0x00080000
+	createSuspended                  = 0x00000004
 )
 
 var (
-	kernel32                      = windows.NewLazySystemDLL("kernel32.dll")
-	procSetDefaultDllDirectories  = kernel32.NewProc("SetDefaultDllDirectories")
-	procCreatePseudoConsole       = kernel32.NewProc("CreatePseudoConsole")
-	procResizePseudoConsole       = kernel32.NewProc("ResizePseudoConsole")
-	procClosePseudoConsole        = kernel32.NewProc("ClosePseudoConsole")
-	procInitializeProcThreadAttr  = kernel32.NewProc("InitializeProcThreadAttributeList")
-	procUpdateProcThreadAttr      = kernel32.NewProc("UpdateProcThreadAttribute")
-	procDeleteProcThreadAttr      = kernel32.NewProc("DeleteProcThreadAttributeList")
+	kernel32                     = windows.NewLazySystemDLL("kernel32.dll")
+	procSetDefaultDllDirectories = kernel32.NewProc("SetDefaultDllDirectories")
+	procCreatePseudoConsole      = kernel32.NewProc("CreatePseudoConsole")
+	procResizePseudoConsole      = kernel32.NewProc("ResizePseudoConsole")
+	procClosePseudoConsole       = kernel32.NewProc("ClosePseudoConsole")
+	procInitializeProcThreadAttr = kernel32.NewProc("InitializeProcThreadAttributeList")
+	procUpdateProcThreadAttr     = kernel32.NewProc("UpdateProcThreadAttribute")
+	procDeleteProcThreadAttr     = kernel32.NewProc("DeleteProcThreadAttributeList")
 )
 
 type coord struct {
@@ -47,15 +47,22 @@ type startupInfoEx struct {
 }
 
 type conptySession struct {
-	hpc       windows.Handle
-	inWrite   *os.File
-	outRead   *os.File
-	proc      windows.Handle
-	thread    windows.Handle
-	job       windows.Handle
-	mu        sync.Mutex
-	closed    bool
-	done      chan struct{}
+	hpc         windows.Handle
+	inWrite     *os.File
+	outRead     *os.File
+	output      *io.PipeReader
+	drainDone   chan struct{}
+	consoleDone chan struct{}
+	closeOnce   sync.Once
+	waitOnce    sync.Once
+	code        int
+	waitErr     error
+	proc        windows.Handle
+	thread      windows.Handle
+	job         windows.Handle
+	mu          sync.Mutex
+	draining    bool
+	done        chan struct{}
 }
 
 // Start launches cfg.Command attached to a Windows ConPTY pseudo-console.
@@ -139,6 +146,9 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 
 	var siEx startupInfoEx
 	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
+	// Leave all three standard handles unset so redirected parent streams
+	// cannot bypass the pseudoconsole (for example when run under go test).
+	siEx.StartupInfo.Flags = windows.STARTF_USESTDHANDLES
 	siEx.AttributeList = attrList
 
 	var pi windows.ProcessInformation
@@ -209,6 +219,12 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 		done:    make(chan struct{}),
 	}
 
+	sess.drainDone = make(chan struct{})
+	sess.consoleDone = make(chan struct{})
+	reader, writer := io.Pipe()
+	sess.output = reader
+	go sess.forwardOutput(writer)
+
 	if ctx != nil {
 		go func() {
 			select {
@@ -222,8 +238,21 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 	return sess, nil
 }
 
+// forwardOutput is the sole reader of the native pipe. Backpressure from
+// the engine is bounded to one buffer. Only an explicit Close (abandoning
+// delivery) or the watchdog may interrupt forwarding.
+func (s *conptySession) forwardOutput(dst *io.PipeWriter) {
+	defer close(s.drainDone)
+	_, err := io.Copy(dst, s.outRead)
+	_ = dst.CloseWithError(err)
+	if err != nil {
+		// A stopped consumer must not deadlock ClosePseudoConsole on older Windows.
+		_, _ = io.Copy(io.Discard, s.outRead)
+	}
+}
+
 func (s *conptySession) Read(p []byte) (int, error) {
-	return s.outRead.Read(p)
+	return s.output.Read(p)
 }
 
 func (s *conptySession) Write(p []byte) (int, error) {
@@ -231,6 +260,11 @@ func (s *conptySession) Write(p []byte) (int, error) {
 }
 
 func (s *conptySession) Resize(cols, rows uint16) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draining {
+		return os.ErrClosed
+	}
 	cols, rows = pty.ClampSize(cols, rows)
 	packedCoord := uintptr(uint16(cols)) | (uintptr(uint16(rows)) << 16)
 	r1, _, err := procResizePseudoConsole.Call(uintptr(s.hpc), packedCoord)
@@ -241,54 +275,59 @@ func (s *conptySession) Resize(cols, rows uint16) error {
 }
 
 func (s *conptySession) Wait() (int, error) {
-	_, err := windows.WaitForSingleObject(s.proc, windows.INFINITE)
-	if err != nil {
-		return 1, err
+	// Close can race a caller waiting on the process. Keep the process
+	// handle valid until both the wait and exit-code query have finished.
+	s.waitOnce.Do(func() {
+		if _, err := windows.WaitForSingleObject(s.proc, windows.INFINITE); err != nil {
+			s.code, s.waitErr = 1, err
+			return
+		}
+		var code uint32
+		if err := windows.GetExitCodeProcess(s.proc, &code); err != nil {
+			s.code, s.waitErr = 1, err
+			return
+		}
+		s.code = int(code)
+	})
+	return s.code, s.waitErr
+}
+
+// BeginDrain requests EOF after the engine's post-exit grace period.
+// ClosePseudoConsole may block on a full pipe, so the consumer must stay live.
+func (s *conptySession) BeginDrain() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draining {
+		return
 	}
-	var code uint32
-	if err := windows.GetExitCodeProcess(s.proc, &code); err != nil {
-		return 1, err
-	}
-	return int(code), nil
+	s.draining = true
+	go func() {
+		defer close(s.consoleDone)
+		watchdog := time.AfterFunc(5*time.Second, func() {
+			_ = s.output.CloseWithError(os.ErrDeadlineExceeded)
+			// os.File.Close on a Windows pipe calls CancelIoEx before
+			// waiting for pending synchronous I/O to finish.
+			_ = s.outRead.Close()
+		})
+		defer watchdog.Stop()
+		_, _, _ = procClosePseudoConsole.Call(uintptr(s.hpc))
+		<-s.drainDone
+	}()
 }
 
 func (s *conptySession) Close() error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
-	s.closed = true
-	if s.done != nil {
+	s.closeOnce.Do(func() {
 		close(s.done)
-	}
-	s.mu.Unlock()
-
-	// 4-step teardown:
-	// 1. Start concurrent drain of outRead BEFORE ClosePseudoConsole to prevent pipe-buffer deadlock.
-	drainDone := make(chan struct{})
-	go func() {
-		defer close(drainDone)
-		_, _ = io.Copy(io.Discard, s.outRead)
-	}()
-	_ = s.inWrite.Close()
-	// 2. ClosePseudoConsole (closes its write end of outRead, unblocking drainDone)
-	if s.hpc != 0 {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(s.hpc))
-		s.hpc = 0
-	}
-	<-drainDone
-	// 3. Wait up to 5s for process, then terminate via job/process handle
-	ev, _ := windows.WaitForSingleObject(s.proc, uint32((5*time.Second)/time.Millisecond))
-	if ev == uint32(windows.WAIT_TIMEOUT) {
-		_ = windows.TerminateProcess(s.proc, 1)
-	}
-	// 4. Close handles
-	_ = s.outRead.Close()
-	if s.job != 0 {
+		_ = s.output.Close()
+		s.BeginDrain()
+		// Kill any remaining children before waiting on a blocked input write.
 		_ = windows.CloseHandle(s.job)
-	}
-	_ = windows.CloseHandle(s.thread)
-	_ = windows.CloseHandle(s.proc)
+		_ = s.inWrite.Close()
+		<-s.consoleDone
+		_ = s.outRead.Close()
+		_, _ = s.Wait()
+		_ = windows.CloseHandle(s.thread)
+		_ = windows.CloseHandle(s.proc)
+	})
 	return nil
 }

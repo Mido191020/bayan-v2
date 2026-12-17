@@ -81,7 +81,7 @@ func (f *floodSession) Read(p []byte) (int, error) {
 	f.rem -= int64(n)
 	return n, nil
 }
-func (f *floodSession) Write(p []byte) (int, error)       { return len(p), nil }
+func (f *floodSession) Write(p []byte) (int, error)    { return len(p), nil }
 func (f *floodSession) Resize(cols, rows uint16) error { return nil }
 func (f *floodSession) Wait() (int, error)             { return 0, nil }
 func (f *floodSession) Close() error                   { return nil }

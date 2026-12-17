@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -11,53 +12,55 @@ import (
 )
 
 const (
-	MaxCSIParam     = 65535
-	MaxCSIParams    = 16
-	MaxStringBytes  = 2 * 1024 * 1024 // 2 MiB DCS/APC/OSC cap
-	stateGround     = 0
-	stateEscape     = 1
-	stateCSIEntry   = 2
-	stateCSIParam   = 3
-	stateOSCString  = 4
-	stateDCSString  = 5
-	stateCharsetG0  = 6
-	stateAPCString  = 7
-	stateDCSEscape  = 8
-	stateOSCEscape  = 9
-	stateAPCEscape  = 10
-	statePMString   = 11
-	statePMEscape   = 12
-	stateSOSString  = 13
-	stateSOSEscape  = 14
+	MaxCSIParam    = 65535
+	MaxCSIParams   = 16
+	MaxStringBytes = 2 * 1024 * 1024 // 2 MiB DCS/APC/OSC cap
+	stateGround    = 0
+	stateEscape    = 1
+	stateCSIEntry  = 2
+	stateCSIParam  = 3
+	stateOSCString = 4
+	stateDCSString = 5
+	stateCharsetG0 = 6
+	stateAPCString = 7
+	stateDCSEscape = 8
+	stateOSCEscape = 9
+	stateAPCEscape = 10
+	statePMString  = 11
+	statePMEscape  = 12
+	stateSOSString = 13
+	stateSOSEscape = 14
 )
 
 // Parser is a chunk-invariant Paul Williams VT500 state machine.
 // UTF-8 is decoded BEFORE C1 dispatch so 0xD8 0x9C (U+061C) never triggers ST.
 type Parser struct {
-	Grid       *grid.Grid
-	state      uint8
-	utf8Buf    [4]byte
-	utf8Len    uint8
-	utf8Need   uint8
-	params      [MaxCSIParams]int
-	paramCount  int
-	curParam    int
-	hasParam    bool
+	Grid         *grid.Grid
+	entry        []byte
+	beforeAlt    func([]byte)
+	state        uint8
+	utf8Buf      [4]byte
+	utf8Len      uint8
+	utf8Need     uint8
+	params       [MaxCSIParams]int
+	paramCount   int
+	curParam     int
+	hasParam     bool
 	privateMode  bool
 	interm       byte
 	declrmm      bool
 	oscBuf       []byte
-	SyncMode     bool // DEC 2026 synchronized output
-	ExplicitBidi bool // ECMA-48 SM/RM 8: true = CSI 8 l (Explicit Mode), false = CSI 8 h (Implicit Mode)
+	SyncMode     bool   // DEC 2026 synchronized output
+	ExplicitBidi bool   // ECMA-48 SM/RM 8: true = CSI 8 l (Explicit Mode), false = CSI 8 h (Implicit Mode)
 	SCPDir       string // ECMA-48 SCP (CSI 0/1/2 SP k): "", "auto", "ltr", "rtl"
-	G0Box        bool // G0 DEC Special Graphics
-	curStyle    unique.Handle[grid.Style]
-	curLink     unique.Handle[grid.Hyperlink]
-	lastRune    rune
-	ScrollTop   int
+	G0Box        bool   // G0 DEC Special Graphics
+	curStyle     unique.Handle[grid.Style]
+	curLink      unique.Handle[grid.Hyperlink]
+	lastRune     rune
+	ScrollTop    int
 	ScrollBottom int
-	MarginLeft  int
-	MarginRight int
+	MarginLeft   int
+	MarginRight  int
 }
 
 // NewParser creates a Parser attached to g.
@@ -74,6 +77,37 @@ func (p *Parser) Feed(data []byte) {
 	for _, b := range data {
 		p.feedByte(b)
 	}
+}
+
+// FeedScreen consumes through the first screen change. Before swapping the
+// primary grid it reports the original DECSET, including any previous prefix.
+// Callers must consume the borrowed bytes synchronously.
+func (p *Parser) FeedScreen(data []byte, beforeAlt func([]byte)) int {
+	p.beforeAlt = beforeAlt
+	defer func() { p.beforeAlt = nil }()
+	alt := p.Grid.AltActive
+	for i, b := range data {
+		if !alt {
+			switch p.state {
+			case stateGround:
+				if b == 0x1b {
+					p.entry = append(p.entry[:0], b)
+				}
+			case stateEscape, stateCSIEntry, stateCSIParam:
+				// Bound retained bytes even for an unterminated stream of digits.
+				if len(p.entry) > 0 && len(p.entry) < 256 {
+					p.entry = append(p.entry, b)
+				} else {
+					p.entry = p.entry[:0]
+				}
+			}
+		}
+		p.feedByte(b)
+		if alt != p.Grid.AltActive {
+			return i + 1
+		}
+	}
+	return len(data)
 }
 
 func (p *Parser) feedByte(b byte) {
@@ -371,6 +405,22 @@ func (p *Parser) dispatchCSI(final byte) {
 			for i := 0; i < p.paramCount; i++ {
 				switch p.params[i] {
 				case 47, 1047, 1049:
+					if !p.Grid.AltActive && p.beforeAlt != nil {
+						seq := p.entry
+						if len(seq) < 2 || seq[0] != 0x1b {
+							// An overlong CSI cannot be retained verbatim. Rebuild
+							// only the bounded parameter list accepted by this parser.
+							seq = []byte("\x1b[?")
+							for j, mode := range p.params[:p.paramCount] {
+								if j > 0 {
+									seq = append(seq, ';')
+								}
+								seq = strconv.AppendInt(seq, int64(mode), 10)
+							}
+							seq = append(seq, 'h')
+						}
+						p.beforeAlt(seq)
+					}
 					p.Grid.EnterAltScreen()
 				case 2026:
 					p.SyncMode = true

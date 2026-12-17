@@ -60,3 +60,39 @@ func TestConPTYStartAndWait(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
 }
+
+func TestConPTYCloseWithStoppedReader(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sess, err := Start(ctx, pty.Config{
+		Command: "cmd.exe",
+		Args:    []string{"/d", "/c", "for /L %i in (1,1,100000) do @echo flood"},
+		Cols:    80, Rows: 24,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var one [1]byte
+	if _, err := sess.Read(one[:]); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		_, err := sess.Wait()
+		waited <- err
+	}()
+	cancel()
+	closed := make(chan error, 1)
+	go func() { closed <- sess.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-waited; err != nil {
+			t.Fatalf("concurrent Wait: %v", err)
+		}
+	case <-time.After(7 * time.Second):
+		t.Fatal("Close blocked with stopped output reader")
+	}
+}
