@@ -42,52 +42,46 @@ func (iso *Isolator) ProcessLine(line string) string {
 // box-drawing runes (U+2500..U+257F), '|', '\t', or 2+ consecutive spaces.
 // Each barrier itself is returned as its own segment so callers can reassemble.
 func SplitBarriers(line string) []string {
-	if line == "" {
-		return nil
-	}
 	var segs []string
 	start := 0
-	i := 0
-	for i < len(line) {
-		b := line[i]
-		if b == '|' || b == '\t' {
-			if i > start {
-				segs = append(segs, line[start:i])
-			}
-			segs = append(segs, line[i:i+1])
+	for i := 0; i < len(line); {
+		n := barrierLength(line[i:])
+		if n == 0 {
 			i++
-			start = i
 			continue
 		}
-		if b == ' ' && i+1 < len(line) && line[i+1] == ' ' {
-			if i > start {
-				segs = append(segs, line[start:i])
-			}
-			j := i
-			for j < len(line) && line[j] == ' ' {
-				j++
-			}
-			segs = append(segs, line[i:j])
-			i = j
-			start = i
-			continue
+		if start < i {
+			segs = append(segs, line[start:i])
 		}
-		// Box drawing U+2500..U+257F (UTF-8: E2 94 80 .. E2 95 BF)
-		if b == 0xE2 && i+2 < len(line) && (line[i+1] == 0x94 || line[i+1] == 0x95) {
-			if i > start {
-				segs = append(segs, line[start:i])
-			}
-			segs = append(segs, line[i:i+3])
-			i += 3
-			start = i
-			continue
-		}
-		i++
+		segs = append(segs, line[i:i+n])
+		i += n
+		start = i
 	}
 	if start < len(line) {
 		segs = append(segs, line[start:])
 	}
 	return segs
+}
+
+func barrierLength(s string) int {
+	switch s[0] {
+	case '|', '\t':
+		return 1
+	case ' ':
+		n := 1
+		for n < len(s) && s[n] == ' ' {
+			n++
+		}
+		if n >= 2 {
+			return n
+		}
+	case 0xe2:
+		// Box drawing U+2500..U+257F.
+		if len(s) >= 3 && (s[1] == 0x94 || s[1] == 0x95) {
+			return 3
+		}
+	}
+	return 0
 }
 
 func isTokenEnd(b byte) bool {
@@ -129,55 +123,14 @@ func PreIsolate(line string) string {
 		b.WriteString(line[start:end])
 		written = end
 	}
-	i := 0
-	for i < len(line) {
-		if line[i] == '`' {
-			end := strings.IndexByte(line[i+1:], '`')
-			if end >= 0 {
-				writeToken(i, i+end+2)
-				i += end + 2
-				continue
-			}
-		}
-		if strings.HasPrefix(line[i:], "https://") || strings.HasPrefix(line[i:], "http://") {
-			end := i
-			for end < len(line) && !isTokenEnd(line[end]) {
-				end++
-			}
-			writeToken(i, end)
-			i = end
+	for i := 0; i < len(line); {
+		n := tokenLength(line, i)
+		if n == 0 {
+			i++
 			continue
 		}
-		// Windows path (e.g. C:\dev\bayan) or Unix path (/usr/bin) at token boundary
-		atBoundary := i == 0 || line[i-1] == ' ' || line[i-1] == '\t' || line[i-1] == '('
-		if atBoundary && ((i+2 < len(line) && ((line[i] >= 'A' && line[i] <= 'Z') || (line[i] >= 'a' && line[i] <= 'z')) && line[i+1] == ':' && line[i+2] == '\\') ||
-			(line[i] == '/' && i+1 < len(line) && line[i+1] != ' ')) {
-			end := i
-			for end < len(line) && !isTokenEnd(line[end]) {
-				end++
-			}
-			writeToken(i, end)
-			i = end
-			continue
-		}
-		// CLI flags (--flag=1)
-		if atBoundary && strings.HasPrefix(line[i:], "--") && i+2 < len(line) && line[i+2] != ' ' {
-			end := i
-			for end < len(line) && !isTokenEnd(line[end]) {
-				end++
-			}
-			writeToken(i, end)
-			i = end
-			continue
-		}
-		// ISO date (YYYY-MM-DD)
-		if atBoundary && isISODate(line[i:]) {
-			end := i + 10
-			writeToken(i, end)
-			i = end
-			continue
-		}
-		i++
+		writeToken(i, i+n)
+		i += n
 	}
 	if written == 0 {
 		return line
@@ -185,4 +138,44 @@ func PreIsolate(line string) string {
 	b.WriteRune(PDI)
 	b.WriteString(line[written:])
 	return b.String()
+}
+
+func tokenLength(line string, i int) int {
+	s := line[i:]
+	if s[0] == '`' {
+		if end := strings.IndexByte(s[1:], '`'); end >= 0 {
+			return end + 2
+		}
+	}
+	url := strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
+	if !url {
+		if i > 0 && !strings.ContainsRune(" \t(", rune(line[i-1])) {
+			return 0
+		}
+		if isISODate(s) {
+			return 10
+		}
+		if !pathOrFlag(s) {
+			return 0
+		}
+	}
+	n := 0
+	for n < len(s) && !isTokenEnd(s[n]) {
+		n++
+	}
+	return n
+}
+
+func pathOrFlag(s string) bool {
+	if len(s) > 1 && s[0] == '/' {
+		return s[1] != ' '
+	}
+	if len(s) < 3 {
+		return false
+	}
+	if strings.HasPrefix(s, "--") {
+		return s[2] != ' '
+	}
+	drive := s[0] >= 'A' && s[0] <= 'Z' || s[0] >= 'a' && s[0] <= 'z'
+	return drive && s[1] == ':' && s[2] == '\\'
 }

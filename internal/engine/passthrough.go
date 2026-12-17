@@ -76,27 +76,58 @@ func (s *PassthroughSanitizer) feedByte(b byte) {
 		}
 
 	case ptCSI:
-		switch {
-		case b == 0x05:
+		s.feedCSI(b)
+	case ptOSC:
+		s.feedOSC(b)
+	case ptOSCEsc:
+		s.feedOSCEsc(b)
+	}
+}
+
+func (s *PassthroughSanitizer) feedCSI(b byte) {
+	switch {
+	case b == 0x05:
+		return
+	case b == 0x1B:
+		s.out = append(s.out, s.buf...)
+		s.buf = append(s.buf[:0], b)
+		s.state = ptEsc
+	case b >= 0x20 && b <= 0x3F:
+		if len(s.buf) >= maxCSIBuf {
+			s.out = append(s.out, s.buf...)
+			s.out = append(s.out, b)
+			s.buf = s.buf[:0]
+			s.state = ptGround
 			return
-		case b == 0x1B:
+		}
+		s.buf = append(s.buf, b)
+	case b >= 0x40 && b <= 0x7E:
+		s.buf = append(s.buf, b)
+		if !isCSI21t(s.buf) {
+			s.out = append(s.out, s.buf...)
+		}
+		s.buf = s.buf[:0]
+		s.state = ptGround
+	default:
+		s.out = append(s.out, s.buf...)
+		s.out = append(s.out, b)
+		s.buf = s.buf[:0]
+		s.state = ptGround
+	}
+}
+
+func (s *PassthroughSanitizer) feedOSC(b byte) {
+	if len(s.buf) < 5 {
+		expected := "52;"[len(s.buf)-2]
+		switch b {
+		case expected:
+			s.buf = append(s.buf, b)
+		case 0x1B:
 			s.out = append(s.out, s.buf...)
 			s.buf = append(s.buf[:0], b)
 			s.state = ptEsc
-		case b >= 0x20 && b <= 0x3F:
-			if len(s.buf) >= maxCSIBuf {
-				s.out = append(s.out, s.buf...)
-				s.out = append(s.out, b)
-				s.buf = s.buf[:0]
-				s.state = ptGround
-				return
-			}
-			s.buf = append(s.buf, b)
-		case b >= 0x40 && b <= 0x7E:
-			s.buf = append(s.buf, b)
-			if !isCSI21t(s.buf) {
-				s.out = append(s.out, s.buf...)
-			}
+		case 0x05:
+			s.out = append(s.out, s.buf...)
 			s.buf = s.buf[:0]
 			s.state = ptGround
 		default:
@@ -105,83 +136,62 @@ func (s *PassthroughSanitizer) feedByte(b byte) {
 			s.buf = s.buf[:0]
 			s.state = ptGround
 		}
-
-	case ptOSC:
-		if len(s.buf) < 5 {
-			expected := "52;"[len(s.buf)-2]
-			switch b {
-			case expected:
-				s.buf = append(s.buf, b)
-			case 0x1B:
-				s.out = append(s.out, s.buf...)
-				s.buf = append(s.buf[:0], b)
-				s.state = ptEsc
-			case 0x05:
-				s.out = append(s.out, s.buf...)
-				s.buf = s.buf[:0]
-				s.state = ptGround
-			default:
-				s.out = append(s.out, s.buf...)
-				s.out = append(s.out, b)
-				s.buf = s.buf[:0]
-				s.state = ptGround
-			}
-			return
+		return
+	}
+	switch b {
+	case 0x07: // BEL
+		s.buf = append(s.buf, b)
+		if !isOSC52Query(s.buf) {
+			s.out = append(s.out, s.buf...)
 		}
-		switch b {
-		case 0x07: // BEL
-			s.buf = append(s.buf, b)
-			if !isOSC52Query(s.buf) {
-				s.out = append(s.out, s.buf...)
-			}
+		s.buf = s.buf[:0]
+		s.state = ptGround
+	case 0x1B:
+		s.buf = append(s.buf, b)
+		s.state = ptOSCEsc
+	case 0x05:
+		return
+	default:
+		if len(s.buf) >= maxOSCBuf {
+			s.out = append(s.out, s.buf...)
+			s.out = append(s.out, b)
 			s.buf = s.buf[:0]
 			s.state = ptGround
-		case 0x1B:
-			s.buf = append(s.buf, b)
-			s.state = ptOSCEsc
-		case 0x05:
 			return
-		default:
-			if len(s.buf) >= maxOSCBuf {
-				s.out = append(s.out, s.buf...)
-				s.out = append(s.out, b)
-				s.buf = s.buf[:0]
-				s.state = ptGround
-				return
-			}
-			s.buf = append(s.buf, b)
 		}
+		s.buf = append(s.buf, b)
+	}
+}
 
-	case ptOSCEsc:
-		switch b {
-		case '\\': // ST
-			s.buf = append(s.buf, b)
-			if !isOSC52Query(s.buf) {
-				s.out = append(s.out, s.buf...)
-			}
+func (s *PassthroughSanitizer) feedOSCEsc(b byte) {
+	switch b {
+	case '\\': // ST
+		s.buf = append(s.buf, b)
+		if !isOSC52Query(s.buf) {
+			s.out = append(s.out, s.buf...)
+		}
+		s.buf = s.buf[:0]
+		s.state = ptGround
+	case 0x1B:
+		if len(s.buf) >= maxOSCBuf {
+			s.out = append(s.out, s.buf...)
+			s.buf = append(s.buf[:0], b)
+			s.state = ptEsc
+			return
+		}
+		s.buf = append(s.buf, b)
+	case 0x05:
+		s.state = ptOSC
+	default:
+		if len(s.buf) >= maxOSCBuf {
+			s.out = append(s.out, s.buf...)
+			s.out = append(s.out, b)
 			s.buf = s.buf[:0]
 			s.state = ptGround
-		case 0x1B:
-			if len(s.buf) >= maxOSCBuf {
-				s.out = append(s.out, s.buf...)
-				s.buf = append(s.buf[:0], b)
-				s.state = ptEsc
-				return
-			}
-			s.buf = append(s.buf, b)
-		case 0x05:
-			s.state = ptOSC
-		default:
-			if len(s.buf) >= maxOSCBuf {
-				s.out = append(s.out, s.buf...)
-				s.out = append(s.out, b)
-				s.buf = s.buf[:0]
-				s.state = ptGround
-				return
-			}
-			s.buf = append(s.buf, b)
-			s.state = ptOSC
+			return
 		}
+		s.buf = append(s.buf, b)
+		s.state = ptOSC
 	}
 }
 

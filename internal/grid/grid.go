@@ -121,33 +121,7 @@ func New(cols, rows int) *Grid {
 // PutRune writes a rune at the current cursor position, handling pendingWrap (xenl).
 func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handle[Hyperlink]) {
 	if w == 0 {
-		// Pending wrap leaves the cursor on the lead cell, even for a wide glyph.
-		x, y := g.CursorX, g.CursorY
-		if !g.PendingWrap {
-			x--
-		}
-		if x < leadingControls || x >= g.Cols || y < 0 || y >= g.Rows {
-			return
-		}
-		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
-		if x > 0 && row[x].Rune == 0 && row[x-1].Width == 2 {
-			x--
-		}
-		if x == leadingControls {
-			if !unicode.Is(unicode.Bidi_Control, r) {
-				return
-			}
-		} else if row[x].Rune == 0 {
-			return
-		}
-		if len(g.marks[y][x]) >= security.MaxCombining {
-			return
-		}
-		if g.marks[y] == nil {
-			g.marks[y] = make(rowMarks)
-		}
-		g.marks[y][x] = append(g.marks[y][x], r)
-		g.MarkDirty(y)
+		g.attachMark(r)
 		return
 	}
 	if g.PendingWrap {
@@ -189,6 +163,36 @@ func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handl
 	} else {
 		g.CursorX += step
 	}
+}
+
+func (g *Grid) attachMark(r rune) {
+	// Pending wrap leaves the cursor on the lead cell, even for a wide glyph.
+	x, y := g.CursorX, g.CursorY
+	if !g.PendingWrap {
+		x--
+	}
+	if x < leadingControls || x >= g.Cols || y < 0 || y >= g.Rows {
+		return
+	}
+	row := g.Cells[y*g.Cols : (y+1)*g.Cols]
+	if x > 0 && row[x].Rune == 0 && row[x-1].Width == 2 {
+		x--
+	}
+	if x == leadingControls {
+		if !unicode.Is(unicode.Bidi_Control, r) {
+			return
+		}
+	} else if row[x].Rune == 0 {
+		return
+	}
+	if len(g.marks[y][x]) >= security.MaxCombining {
+		return
+	}
+	if g.marks[y] == nil {
+		g.marks[y] = make(rowMarks)
+	}
+	g.marks[y][x] = append(g.marks[y][x], r)
+	g.MarkDirty(y)
 }
 
 func (g *Grid) lineFeed() {
@@ -251,40 +255,7 @@ func (g *Grid) ScrollUp(n int) {
 	}
 	for k := 0; k < n; k++ {
 		if !g.AltActive && top == 0 {
-			const cellSize = 24
-			size := min(g.Cols, MaxScrollbackLineBytes/cellSize)
-			var rowCopy []Cell
-			marks := g.marks[0]
-			for x := range marks {
-				if x >= size {
-					delete(marks, x)
-				}
-			}
-			rowBytes := size*cellSize + marks.bytes()
-			for rowBytes > MaxScrollbackLineBytes {
-				x := size - 1
-				rowBytes -= cellSize + 4*len(marks[x])
-				delete(marks, x)
-				size = x
-			}
-			for len(g.Scrollback) > 0 && (len(g.Scrollback) >= g.MaxScroll || g.ScrollbackBytes+rowBytes > MaxScrollbackBytes) {
-				g.ScrollbackBytes -= len(g.Scrollback[0])*cellSize + g.scrollMarks[0].bytes()
-				g.scrollMarks[0] = nil
-				g.scrollMarks = g.scrollMarks[1:]
-				if g.ScrollbackBytes < 0 {
-					g.ScrollbackBytes = 0
-				}
-				rowCopy = g.Scrollback[0]
-				g.Scrollback[0] = nil
-				g.Scrollback = g.Scrollback[1:]
-			}
-			if cap(rowCopy) != size {
-				rowCopy = make([]Cell, size)
-			}
-			copy(rowCopy[:size], g.Cells[:size])
-			g.Scrollback = append(g.Scrollback, rowCopy[:size])
-			g.scrollMarks = append(g.scrollMarks, marks)
-			g.ScrollbackBytes += rowBytes
+			g.saveTopRow()
 		}
 		copy(g.marks[top:bot], g.marks[top+1:bot+1])
 		g.marks[bot] = nil
@@ -308,6 +279,43 @@ func (g *Grid) ScrollUp(n int) {
 	if g.CursorX >= g.Cols {
 		g.CursorX = g.Cols - 1
 	}
+}
+
+func (g *Grid) saveTopRow() {
+	const cellSize = 24
+	size := min(g.Cols, MaxScrollbackLineBytes/cellSize)
+	var rowCopy []Cell
+	marks := g.marks[0]
+	for x := range marks {
+		if x >= size {
+			delete(marks, x)
+		}
+	}
+	rowBytes := size*cellSize + marks.bytes()
+	for rowBytes > MaxScrollbackLineBytes {
+		x := size - 1
+		rowBytes -= cellSize + 4*len(marks[x])
+		delete(marks, x)
+		size = x
+	}
+	for len(g.Scrollback) > 0 && (len(g.Scrollback) >= g.MaxScroll || g.ScrollbackBytes+rowBytes > MaxScrollbackBytes) {
+		g.ScrollbackBytes -= len(g.Scrollback[0])*cellSize + g.scrollMarks[0].bytes()
+		g.scrollMarks[0] = nil
+		g.scrollMarks = g.scrollMarks[1:]
+		if g.ScrollbackBytes < 0 {
+			g.ScrollbackBytes = 0
+		}
+		rowCopy = g.Scrollback[0]
+		g.Scrollback[0] = nil
+		g.Scrollback = g.Scrollback[1:]
+	}
+	if cap(rowCopy) != size {
+		rowCopy = make([]Cell, size)
+	}
+	copy(rowCopy[:size], g.Cells[:size])
+	g.Scrollback = append(g.Scrollback, rowCopy[:size])
+	g.scrollMarks = append(g.scrollMarks, marks)
+	g.ScrollbackBytes += rowBytes
 }
 
 // EnterAltScreen switches to the alternate screen buffer (DECSET 1049).
@@ -514,14 +522,7 @@ func (g *Grid) RowRunesWithColumns(y int, dst []rune, cols []int) ([]rune, []int
 			cols = append(cols, 0)
 		}
 	}
-	lastNonZero := -1
-	for i := len(row) - 1; i >= 0; i-- {
-		if row[i].Rune != 0 {
-			lastNonZero = i
-			break
-		}
-	}
-	for i := 0; i <= lastNonZero; i++ {
+	for i := range trimEmptyCells(row) {
 		r := row[i].Rune
 		if r == 0 {
 			if i > 0 && row[i-1].Width == 2 {
@@ -538,4 +539,11 @@ func (g *Grid) RowRunesWithColumns(y int, dst []rune, cols []int) ([]rune, []int
 		}
 	}
 	return dst, cols
+}
+
+func trimEmptyCells(row []Cell) []Cell {
+	for len(row) > 0 && row[len(row)-1].Rune == 0 {
+		row = row[:len(row)-1]
+	}
+	return row
 }

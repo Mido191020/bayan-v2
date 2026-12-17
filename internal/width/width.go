@@ -57,87 +57,81 @@ func isHangulLVT(r rune) bool {
 // Clusters yields UAX #29-style grapheme clusters from s.
 func Clusters(s string) iter.Seq[Cluster] {
 	return func(yield func(Cluster) bool) {
-		i := 0
-		for i < len(s) {
-			r, sz := utf8.DecodeRuneInString(s[i:])
-			start := i
-			w := RuneWidth(r)
-			i += sz
-
-			// GB3: CR x LF
-			if r == '\r' && i < len(s) && s[i] == '\n' {
-				i++
-				if !yield(Cluster{Text: s[start:i], Width: 0}) {
-					return
-				}
-				continue
-			}
-			// GB4: (Control | CR | LF) ÷
-			if r == '\r' || r == '\n' || (r >= 0x0000 && r <= 0x001F) || r == 0x007F {
-				if !yield(Cluster{Text: s[start:i], Width: 0}) {
-					return
-				}
-				continue
-			}
-			// GB6-GB8: Hangul syllable composition
-			if isHangulL(r) || isHangulLV(r) || isHangulLVT(r) || isHangulV(r) {
-				prev := r
-				for i < len(s) {
-					next, nsz := utf8.DecodeRuneInString(s[i:])
-					if (isHangulL(prev) && (isHangulL(next) || isHangulV(next) || isHangulLV(next) || isHangulLVT(next))) ||
-						((isHangulLV(prev) || isHangulV(prev)) && (isHangulV(next) || isHangulT(next))) ||
-						((isHangulLVT(prev) || isHangulT(prev)) && isHangulT(next)) {
-						prev = next
-						i += nsz
-						continue
-					}
-					break
-				}
-			}
-
-			// Regional_Indicator pair: 2 RIs = 1 cluster of width 2
-			if isRI(r) {
-				if i < len(s) {
-					next, nsz := utf8.DecodeRuneInString(s[i:])
-					if isRI(next) {
-						i += nsz
-						w = 2
-					}
-				}
-				if !yield(Cluster{Text: s[start:i], Width: w}) {
-					return
-				}
-				continue
-			}
-
-			inEmoji := isExtendedPictographic(r)
-			for i < len(s) {
-				next, nsz := utf8.DecodeRuneInString(s[i:])
-				if next == 0x200D {
-					i += nsz
-					// GB11: Extended_Pictographic (Extend*) ZWJ x Extended_Pictographic
-					if inEmoji && i < len(s) {
-						after, asz := utf8.DecodeRuneInString(s[i:])
-						if isExtendedPictographic(after) {
-							i += asz
-							w = 2
-							continue
-						}
-					}
-					// Non-emoji ZWJ (e.g. Arabic): ZWJ attaches, break after ZWJ
-					break
-				}
-				if isExtending(next) || isSkinTone(next) {
-					i += nsz
-					continue
-				}
-				break
-			}
-			if !yield(Cluster{Text: s[start:i], Width: w}) {
+		for rest := s; len(rest) > 0; {
+			c := firstCluster(rest)
+			if !yield(c) {
 				return
 			}
+			rest = rest[len(c.Text):]
 		}
 	}
+}
+
+func firstCluster(s string) Cluster {
+	r, i := utf8.DecodeRuneInString(s)
+	// GB3-4: CR x LF, otherwise break after a control.
+	if r < 0x20 || r == 0x7F {
+		if r == '\r' && i < len(s) && s[i] == '\n' {
+			i++
+		}
+		return Cluster{Text: s[:i]}
+	}
+	w := RuneWidth(r)
+	if isRI(r) {
+		// A regional indicator pair is one two-cell cluster.
+		next, size := utf8.DecodeRuneInString(s[i:])
+		if isRI(next) {
+			i += size
+			w = 2
+		}
+		return Cluster{Text: s[:i], Width: w}
+	}
+	if isHangulL(r) || isHangulLV(r) || isHangulLVT(r) || isHangulV(r) {
+		prev := r
+		for i < len(s) {
+			next, size := utf8.DecodeRuneInString(s[i:])
+			if !joinsHangul(prev, next) {
+				break
+			}
+			prev = next
+			i += size
+		}
+	}
+	return extendCluster(s, i, w, r)
+}
+
+// GB6-GB8: Hangul syllable composition.
+func joinsHangul(prev, next rune) bool {
+	return (isHangulL(prev) && (isHangulL(next) || isHangulV(next) || isHangulLV(next) || isHangulLVT(next))) ||
+		((isHangulLV(prev) || isHangulV(prev)) && (isHangulV(next) || isHangulT(next))) ||
+		((isHangulLVT(prev) || isHangulT(prev)) && isHangulT(next))
+}
+
+func extendCluster(s string, i, w int, r rune) Cluster {
+	inEmoji := isExtendedPictographic(r)
+	for i < len(s) {
+		next, nsz := utf8.DecodeRuneInString(s[i:])
+		if next == 0x200D {
+			i += nsz
+			// GB11: Extended_Pictographic (Extend*) ZWJ x Extended_Pictographic
+			if inEmoji && i < len(s) {
+				after, asz := utf8.DecodeRuneInString(s[i:])
+				if isExtendedPictographic(after) {
+					i += asz
+					w = 2
+					continue
+				}
+			}
+			// Non-emoji ZWJ (e.g. Arabic): ZWJ attaches, break after ZWJ
+			break
+		}
+		if isExtending(next) || isSkinTone(next) {
+			i += nsz
+			continue
+		}
+		break
+	}
+	return Cluster{Text: s[:i], Width: w}
 }
 
 func isExtending(r rune) bool {

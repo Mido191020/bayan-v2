@@ -124,17 +124,7 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, scr *Scratch) ([]r
 	}
 
 	levels, order, paraLevel := reorderWithClasses(logical, scr.classes, dir, scr)
-	// L3: restore clusters only within reversed logical spans.
-	for start := 0; start < n; {
-		end := start + 1
-		for end < n && order[end] == order[end-1]-1 {
-			end++
-		}
-		if end-start > 1 {
-			preserveClusters(logical, order[start:end])
-		}
-		start = end
-	}
+	restoreClusters(logical, order)
 	scr.visual = growSlice(scr.visual, n)
 	for vIdx, lIdx := range order {
 		ch := logical[lIdx]
@@ -146,6 +136,21 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, scr *Scratch) ([]r
 		scr.visual[vIdx] = ch
 	}
 	return scr.visual, paraLevel
+}
+
+func restoreClusters(logical []rune, order []int) {
+	n := len(order)
+	// L3: restore clusters only within reversed logical spans.
+	for start := 0; start < n; {
+		end := start + 1
+		for end < n && order[end] == order[end-1]-1 {
+			end++
+		}
+		if end-start > 1 {
+			preserveClusters(logical, order[start:end])
+		}
+		start = end
+	}
 }
 
 // ReorderClasses runs UAX #9 on a slice of BidiClass values (used by BidiTest.txt).
@@ -175,6 +180,17 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 	// P2-P3: Determine paragraph embedding level (skipping isolate scopes).
 	paraLevel := resolveParagraphLevel(classes, dir)
 
+	scr.matchIsolates(classes)
+	scr.resolveExplicit(classes, paraLevel)
+	// X10: Process isolating run sequences (sos/eos, W1-W7, N0-N2, I1-I2).
+	resolveRuns(runes, classes, scr.origClass, scr.levels, paraLevel, scr)
+	scr.resetWhitespace(paraLevel)
+	scr.reorderLevels(paraLevel)
+	return scr.levels, scr.order, paraLevel
+}
+
+func (scr *Scratch) matchIsolates(classes []ucd.BidiClass) {
+	n := len(classes)
 	// Match LRI/RLI/FSI with PDI for P2/P3 & X10.
 	scr.isoMatch = growSlice(scr.isoMatch, n)
 	for i := 0; i < n; i++ {
@@ -194,137 +210,144 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 			}
 		}
 	}
+}
 
-	// X1-X8: Explicit levels and directions.
-	sp := 0
-	scr.stack[0] = statusEntry{level: paraLevel, override: overrideNone, isolate: false}
-	overflowIsolate := 0
-	overflowEmbedding := 0
-	validIsolate := 0
+func (cur statusEntry) applyOverride(c ucd.BidiClass) ucd.BidiClass {
+	if c != ucd.BidiBN {
+		switch cur.override {
+		case overrideL:
+			return ucd.BidiL
+		case overrideR:
+			return ucd.BidiR
+		}
+	}
+	return c
+}
 
-	for i := 0; i < n; i++ {
-		c := classes[i]
-		cur := scr.stack[sp]
+func (cur statusEntry) nextLevel(rtl bool) uint8 {
+	if rtl {
+		return (cur.level + 1) | 1
+	}
+	return (cur.level + 2) &^ 1
+}
+
+type explicitState struct {
+	sp, overflowIsolate, overflowEmbedding, validIsolate int
+}
+
+func (state *explicitState) push(scr *Scratch, entry statusEntry) {
+	if entry.level > MaxDepth || state.overflowIsolate != 0 || state.overflowEmbedding != 0 {
+		if entry.isolate {
+			state.overflowIsolate++
+		} else if state.overflowIsolate == 0 {
+			state.overflowEmbedding++
+		}
+		return
+	}
+	if entry.isolate {
+		state.validIsolate++
+	}
+	state.sp++
+	scr.stack[state.sp] = entry
+}
+
+func (state *explicitState) popIsolate(scr *Scratch) {
+	if state.overflowIsolate > 0 {
+		state.overflowIsolate--
+		return
+	}
+	if state.validIsolate == 0 {
+		return
+	}
+	state.overflowEmbedding = 0
+	for state.sp > 0 && !scr.stack[state.sp].isolate {
+		state.sp--
+	}
+	if state.sp > 0 {
+		state.sp--
+	}
+	state.validIsolate--
+}
+
+func (state *explicitState) popEmbedding(cur statusEntry) {
+	if state.overflowIsolate != 0 {
+		return
+	}
+	if state.overflowEmbedding > 0 {
+		state.overflowEmbedding--
+	} else if !cur.isolate && state.sp > 0 {
+		state.sp--
+	}
+}
+
+func (scr *Scratch) isolateRTL(classes []ucd.BidiClass, i int) bool {
+	if classes[i] != ucd.BidiFSI {
+		return classes[i] == ucd.BidiRLI
+	}
+	end := scr.isoMatch[i]
+	if end < 0 {
+		end = len(classes)
+	}
+	return resolveParagraphLevel(classes[i+1:end], DirAuto) == 1
+}
+
+// X1-X8: Explicit levels and directions.
+func (scr *Scratch) resolveExplicit(classes []ucd.BidiClass, paraLevel uint8) {
+	var state explicitState
+	scr.stack[0] = statusEntry{level: paraLevel}
+	for i, c := range classes {
+		cur := scr.stack[state.sp]
+		scr.levels[i] = cur.level
 		switch c {
 		case ucd.BidiRLE, ucd.BidiLRE, ucd.BidiRLO, ucd.BidiLRO:
-			scr.levels[i] = cur.level
 			isRTL := c == ucd.BidiRLE || c == ucd.BidiRLO
-			var newLevel uint8
-			if isRTL {
-				newLevel = (cur.level + 1) | 1
-			} else {
-				newLevel = (cur.level + 2) &^ 1
+			ov := overrideNone
+			switch c {
+			case ucd.BidiRLO:
+				ov = overrideR
+			case ucd.BidiLRO:
+				ov = overrideL
 			}
-			if newLevel <= MaxDepth && overflowIsolate == 0 && overflowEmbedding == 0 {
-				ov := overrideNone
-				switch c {
-				case ucd.BidiRLO:
-					ov = overrideR
-				case ucd.BidiLRO:
-					ov = overrideL
-				}
-				sp++
-				scr.stack[sp] = statusEntry{level: newLevel, override: ov, isolate: false}
-			} else if overflowIsolate == 0 {
-				overflowEmbedding++
-			}
+
+			state.push(scr, statusEntry{level: cur.nextLevel(isRTL), override: ov})
 		case ucd.BidiRLI, ucd.BidiLRI, ucd.BidiFSI:
-			switch cur.override {
-			case overrideL:
-				classes[i] = ucd.BidiL
-			case overrideR:
-				classes[i] = ucd.BidiR
-			}
-			scr.levels[i] = cur.level
-			isRTL := c == ucd.BidiRLI
-			if c == ucd.BidiFSI {
-				end := scr.isoMatch[i]
-				if end < 0 {
-					end = n
-				}
-				isRTL = resolveParagraphLevel(classes[i+1:end], DirAuto) == 1
-			}
-			var newLevel uint8
-			if isRTL {
-				newLevel = (cur.level + 1) | 1
-			} else {
-				newLevel = (cur.level + 2) &^ 1
-			}
-			if newLevel <= MaxDepth && overflowIsolate == 0 && overflowEmbedding == 0 {
-				validIsolate++
-				sp++
-				scr.stack[sp] = statusEntry{level: newLevel, override: overrideNone, isolate: true}
-			} else {
-				overflowIsolate++
-			}
+			rtl := scr.isolateRTL(classes, i)
+			classes[i] = cur.applyOverride(c)
+			state.push(scr, statusEntry{level: cur.nextLevel(rtl), isolate: true})
 		case ucd.BidiPDI:
-			if overflowIsolate > 0 {
-				overflowIsolate--
-			} else if validIsolate > 0 {
-				overflowEmbedding = 0
-				for sp > 0 && !scr.stack[sp].isolate {
-					sp--
-				}
-				if sp > 0 {
-					sp--
-				}
-				validIsolate--
-			}
-			cur = scr.stack[sp]
+			state.popIsolate(scr)
+			cur = scr.stack[state.sp]
 			scr.levels[i] = cur.level
-			switch cur.override {
-			case overrideL:
-				classes[i] = ucd.BidiL
-			case overrideR:
-				classes[i] = ucd.BidiR
-			}
+			classes[i] = cur.applyOverride(c)
 		case ucd.BidiPDF:
-			scr.levels[i] = cur.level
-			if overflowIsolate == 0 {
-				if overflowEmbedding > 0 {
-					overflowEmbedding--
-				} else if !cur.isolate && sp > 0 {
-					sp--
-				}
-			}
+			state.popEmbedding(cur)
 		case ucd.BidiB:
 			scr.levels[i] = paraLevel
 		default:
-			scr.levels[i] = cur.level
-			if cur.override == overrideL && c != ucd.BidiBN {
-				classes[i] = ucd.BidiL
-			} else if cur.override == overrideR && c != ucd.BidiBN {
-				classes[i] = ucd.BidiR
-			}
+			classes[i] = cur.applyOverride(c)
 		}
 	}
+}
 
-	// X10: Process isolating run sequences (sos/eos, W1-W7, N0-N2, I1-I2).
-	resolveRuns(runes, classes, scr.origClass, scr.levels, paraLevel, scr)
-
-	// L1: Reset whitespace/separators at end of line and before B/S.
-	for i := n - 1; i >= 0; i-- {
-		oc := scr.origClass[i]
-		if oc == ucd.BidiWS || oc == ucd.BidiFSI || oc == ucd.BidiLRI || oc == ucd.BidiRLI || oc == ucd.BidiPDI || isExplicitOrBN(oc) {
+// L1: Reset whitespace/separators at end of line and before B/S.
+func (scr *Scratch) resetWhitespace(paraLevel uint8) {
+	trailing := true
+	for i := len(scr.origClass) - 1; i >= 0; i-- {
+		c := scr.origClass[i]
+		switch {
+		case c == ucd.BidiB || c == ucd.BidiS:
+			trailing = true
+		case c == ucd.BidiWS || isIsolateStart(c) || c == ucd.BidiPDI || isExplicitOrBN(c):
+		default:
+			trailing = false
+		}
+		if trailing {
 			scr.levels[i] = paraLevel
-		} else {
-			break
 		}
 	}
-	for i := 0; i < n; i++ {
-		if scr.origClass[i] == ucd.BidiB || scr.origClass[i] == ucd.BidiS {
-			scr.levels[i] = paraLevel
-			for j := i - 1; j >= 0; j-- {
-				oc := scr.origClass[j]
-				if oc == ucd.BidiWS || oc == ucd.BidiFSI || oc == ucd.BidiLRI || oc == ucd.BidiRLI || oc == ucd.BidiPDI || isExplicitOrBN(oc) {
-					scr.levels[j] = paraLevel
-				} else {
-					break
-				}
-			}
-		}
-	}
+}
 
+func (scr *Scratch) reorderLevels(paraLevel uint8) {
 	// Retain X9 controls for the terminal index map without splitting L2 spans.
 	previous := paraLevel
 	for i, c := range scr.origClass {
@@ -345,25 +368,26 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 			minOdd = lv
 		}
 	}
-	if minOdd <= maxLevel {
-		for lv := maxLevel; lv >= minOdd; lv-- {
-			i := 0
-			for i < n {
-				if scr.levels[i] >= lv {
-					start := i
-					for i < n && scr.levels[i] >= lv {
-						i++
-					}
-					reverseOrder(scr.order[start:i])
+	for lv := maxLevel; lv >= minOdd; lv-- {
+		scr.reverseLevel(lv)
+	}
+}
 
-				} else {
-					i++
-				}
+func (scr *Scratch) reverseLevel(lv uint8) {
+	n := len(scr.levels)
+	i := 0
+	for i < n {
+		if scr.levels[i] >= lv {
+			start := i
+			for i < n && scr.levels[i] >= lv {
+				i++
 			}
+			reverseOrder(scr.order[start:i])
+
+		} else {
+			i++
 		}
 	}
-
-	return scr.levels, scr.order, paraLevel
 }
 
 func resolveParagraphLevel(classes []ucd.BidiClass, dir ParagraphDir) uint8 {
@@ -407,18 +431,7 @@ func levelDir(lv uint8) ucd.BidiClass {
 }
 
 func resolveRuns(runes []rune, classes, origClass []ucd.BidiClass, levels []uint8, paraLevel uint8, scr *Scratch) {
-	// X9: temporarily use order as the logical list of retained positions.
-	active := scr.order[:0]
-	for i, c := range origClass {
-		if isExplicitOrBN(c) {
-			continue
-		}
-		if c == ucd.BidiPDI && scr.isoMatch[i] >= 0 {
-			// Map the opener to its matching PDI's position in the compact list.
-			scr.isoMatch[scr.isoMatch[i]] = len(active)
-		}
-		active = append(active, i)
-	}
+	active := scr.activePositions(origClass)
 	for start, first := range active {
 		lv := levels[first]
 		if start > 0 && levels[active[start-1]] == lv {
@@ -432,19 +445,7 @@ func resolveRuns(runes []rune, classes, origClass []ucd.BidiClass, levels []uint
 		if start > 0 {
 			prev = levels[active[start-1]]
 		}
-		scr.runIdx = scr.runIdx[:0]
-		end := start
-		for {
-			for end < len(active) && levels[active[end]] == lv {
-				scr.runIdx = append(scr.runIdx, active[end])
-				end++
-			}
-			last := active[end-1]
-			if !isIsolateStart(origClass[last]) || scr.isoMatch[last] < 0 {
-				break
-			}
-			end = scr.isoMatch[last]
-		}
+		end := scr.collectRun(active, start, lv)
 		next := paraLevel
 		if end < len(active) && !isIsolateStart(origClass[active[end-1]]) {
 			next = levels[active[end]]
@@ -452,6 +453,45 @@ func resolveRuns(runes []rune, classes, origClass []ucd.BidiClass, levels []uint
 		resolveRunSequence(runes, classes, scr.runIdx, lv, levelDir(maxU8(lv, prev)), levelDir(maxU8(lv, next)), scr)
 	}
 	// Keep explicit levels intact until all sequence boundaries have been read.
+	scr.resolveImplicit(active, classes)
+}
+
+func (scr *Scratch) activePositions(origClass []ucd.BidiClass) []int {
+	// X9: temporarily use order as the logical list of retained positions.
+	active := scr.order[:0]
+	for i, c := range origClass {
+		if isExplicitOrBN(c) {
+			continue
+		}
+		if c == ucd.BidiPDI && scr.isoMatch[i] >= 0 {
+			// Map the opener to its matching PDI's position in the compact list.
+			scr.isoMatch[scr.isoMatch[i]] = len(active)
+		}
+		active = append(active, i)
+	}
+	return active
+}
+
+func (scr *Scratch) collectRun(active []int, start int, lv uint8) int {
+	levels, origClass := scr.levels, scr.origClass
+	scr.runIdx = scr.runIdx[:0]
+	end := start
+	for {
+		for end < len(active) && levels[active[end]] == lv {
+			scr.runIdx = append(scr.runIdx, active[end])
+			end++
+		}
+		last := active[end-1]
+		if !isIsolateStart(origClass[last]) || scr.isoMatch[last] < 0 {
+			break
+		}
+		end = scr.isoMatch[last]
+	}
+	return end
+}
+
+func (scr *Scratch) resolveImplicit(active []int, classes []ucd.BidiClass) {
+	levels := scr.levels
 	// I1-I2: Implicit levels
 	for _, p := range active {
 		lv := levels[p]
@@ -483,6 +523,20 @@ func maxU8(a, b uint8) uint8 {
 }
 
 func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uint8, sos, eos ucd.BidiClass, scr *Scratch) {
+	resolveNonspacing(classes, idx, sos)
+	resolveArabicNumbers(classes, idx, sos)
+	resolveSeparators(classes, idx)
+	resolveTerminators(classes, idx)
+	resolveRemainingWeak(classes, idx, sos)
+	// N0: Paired brackets
+	if runes != nil {
+		resolveBrackets(runes, classes, idx, lv, sos, scr)
+	}
+
+	resolveNeutrals(classes, idx, lv, sos, eos)
+}
+
+func resolveNonspacing(classes []ucd.BidiClass, idx []int, sos ucd.BidiClass) {
 	m := len(idx)
 	// W1: NSM -> prev type (or sos)
 	prev := sos
@@ -497,7 +551,10 @@ func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uin
 		}
 		prev = classes[p]
 	}
+}
 
+func resolveArabicNumbers(classes []ucd.BidiClass, idx []int, sos ucd.BidiClass) {
+	m := len(idx)
 	// W2: EN -> AN if last strong type was AL
 	lastStrong := sos
 	for k := 0; k < m; k++ {
@@ -517,7 +574,10 @@ func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uin
 			classes[p] = ucd.BidiR
 		}
 	}
+}
 
+func resolveSeparators(classes []ucd.BidiClass, idx []int) {
+	m := len(idx)
 	// W4: Single ES between EN..EN -> EN; single CS between EN..EN -> EN or AN..AN -> AN
 	for k := 1; k+1 < m; k++ {
 		p := idx[k]
@@ -529,7 +589,10 @@ func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uin
 			classes[p] = prevC
 		}
 	}
+}
 
+func resolveTerminators(classes []ucd.BidiClass, idx []int) {
+	m := len(idx)
 	// W5: visit each maximal ET span once, including spans across isolate boundaries.
 	for k := 0; k < m; {
 		if classes[idx[k]] != ucd.BidiET {
@@ -546,7 +609,10 @@ func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uin
 			}
 		}
 	}
+}
 
+func resolveRemainingWeak(classes []ucd.BidiClass, idx []int, sos ucd.BidiClass) {
+	m := len(idx)
 	// W6: Remaining separators/terminators -> ON
 	for k := 0; k < m; k++ {
 		p := idx[k]
@@ -556,7 +622,7 @@ func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uin
 	}
 
 	// W7: EN -> L if last strong type was L
-	lastStrong = sos
+	lastStrong := sos
 	for k := 0; k < m; k++ {
 		p := idx[k]
 		c := classes[p]
@@ -566,12 +632,10 @@ func resolveRunSequence(runes []rune, classes []ucd.BidiClass, idx []int, lv uin
 			classes[p] = ucd.BidiL
 		}
 	}
+}
 
-	// N0: Paired brackets
-	if runes != nil {
-		resolveBrackets(runes, classes, idx, lv, sos, scr)
-	}
-
+func resolveNeutrals(classes []ucd.BidiClass, idx []int, lv uint8, sos, eos ucd.BidiClass) {
+	m := len(idx)
 	// N1-N2: Neutrals
 	embedDir := levelDir(lv)
 	for k := 0; k < m; k++ {
@@ -611,6 +675,30 @@ func canonicalClose(r rune) rune {
 }
 
 func resolveBrackets(runes []rune, classes []ucd.BidiClass, idx []int, lv uint8, sos ucd.BidiClass, scr *Scratch) {
+	scr.matchBrackets(runes, classes, idx)
+	embedDir := levelDir(lv)
+	oppDir := ucd.BidiR
+	if embedDir == ucd.BidiR {
+		oppDir = ucd.BidiL
+	}
+	// N0 resolves outer pairs first, in opening-position order.
+	slices.SortFunc(scr.bPairs, func(a, b bracketPair) int { return a.openIdx - b.openIdx })
+	for _, bp := range scr.bPairs {
+		dir, ok := bp.direction(classes, idx, embedDir, oppDir, sos)
+		if !ok {
+			continue
+		}
+		classes[idx[bp.openIdx]] = dir
+		classes[idx[bp.closeIdx]] = dir
+		for _, pos := range [...]int{bp.openIdx, bp.closeIdx} {
+			for k := pos + 1; k < len(idx) && scr.origClass[idx[k]] == ucd.BidiNSM; k++ {
+				classes[idx[k]] = classes[idx[pos]]
+			}
+		}
+	}
+}
+
+func (scr *Scratch) matchBrackets(runes []rune, classes []ucd.BidiClass, idx []int) {
 	scr.bPairs = scr.bPairs[:0]
 	bsp := 0
 	for k, p := range idx {
@@ -634,49 +722,29 @@ func resolveBrackets(runes []rune, classes []ucd.BidiClass, idx []int, lv uint8,
 			}
 		}
 	}
-	embedDir := levelDir(lv)
-	oppDir := ucd.BidiR
-	if embedDir == ucd.BidiR {
-		oppDir = ucd.BidiL
-	}
-	// N0 resolves outer pairs first, in opening-position order.
-	slices.SortFunc(scr.bPairs, func(a, b bracketPair) int { return a.openIdx - b.openIdx })
-	for _, bp := range scr.bPairs {
-		foundEmbed := false
-		foundOpp := false
-		for k := bp.openIdx + 1; k < bp.closeIdx; k++ {
-			c := strongForNeutral(classes[idx[k]])
-			if c == embedDir {
-				foundEmbed = true
-				break
-			}
-			if c == oppDir {
-				foundOpp = true
-			}
+}
+
+func (bp bracketPair) direction(classes []ucd.BidiClass, idx []int, embedDir, oppDir, sos ucd.BidiClass) (ucd.BidiClass, bool) {
+	foundOpp := false
+	for _, p := range idx[bp.openIdx+1 : bp.closeIdx] {
+		c := strongForNeutral(classes[p])
+		if c == embedDir {
+			return embedDir, true
 		}
-		if foundEmbed {
-			classes[idx[bp.openIdx]] = embedDir
-			classes[idx[bp.closeIdx]] = embedDir
-		} else if foundOpp {
-			ctx := sos
-			for k := bp.openIdx - 1; k >= 0; k-- {
-				c := strongForNeutral(classes[idx[k]])
-				if c == ucd.BidiL || c == ucd.BidiR {
-					ctx = c
-					break
-				}
-			}
-			classes[idx[bp.openIdx]] = ctx
-			classes[idx[bp.closeIdx]] = ctx
-		} else {
-			continue
-		}
-		for _, pos := range [...]int{bp.openIdx, bp.closeIdx} {
-			for k := pos + 1; k < len(idx) && scr.origClass[idx[k]] == ucd.BidiNSM; k++ {
-				classes[idx[k]] = classes[idx[pos]]
-			}
+		if c == oppDir {
+			foundOpp = true
 		}
 	}
+	if !foundOpp {
+		return ucd.BidiON, false
+	}
+	for k := bp.openIdx - 1; k >= 0; k-- {
+		c := strongForNeutral(classes[idx[k]])
+		if c == ucd.BidiL || c == ucd.BidiR {
+			return c, true
+		}
+	}
+	return sos, true
 }
 
 func isNeutralOrIsolate(c ucd.BidiClass) bool {

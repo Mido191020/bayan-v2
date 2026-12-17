@@ -63,21 +63,7 @@ func New() *DefaultEngine {
 // Run supervises a PTY session, honoring BAYAN_ACTIVE=1 and TERM=dumb bypasses.
 func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 	if os.Getenv("BAYAN_ACTIVE") == "1" || os.Getenv("TERM") == "dumb" {
-		if len(cfg.Args) == 0 {
-			return 0, nil
-		}
-		c := exec.CommandContext(ctx, cfg.Args[0], cfg.Args[1:]...) // #nosec G204 -- bypass executes the caller-selected command directly, without a shell.
-		c.Stdin = cfg.Stdin
-		c.Stdout = cfg.Stdout
-		c.Stderr = os.Stderr
-		if err := c.Run(); err != nil {
-			var ee *exec.ExitError
-			if errors.As(err, &ee) {
-				return ee.ExitCode(), nil
-			}
-			return 1, err
-		}
-		return 0, nil
+		return runBypass(ctx, cfg)
 	}
 	if cfg.Cols < 0 || cfg.Cols > math.MaxUint16 || cfg.Rows < 0 || cfg.Rows > math.MaxUint16 {
 		return 1, errors.New("invalid terminal dimensions")
@@ -92,24 +78,9 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sess := cfg.Session
-	if sess == nil {
-		var cmd string
-		var args []string
-		if len(cfg.Args) > 0 {
-			cmd = cfg.Args[0]
-			args = cfg.Args[1:]
-		}
-		var err error
-		sess, err = startSession(ctx, pty.Config{
-			Command: cmd,
-			Args:    args,
-			Cols:    cols,
-			Rows:    rows,
-		})
-		if err != nil {
-			return 1, err
-		}
+	sess, err := openSession(ctx, cfg, cols, rows)
+	if err != nil {
+		return 1, err
 	}
 
 	g := grid.New(int(cols), int(rows))
@@ -138,22 +109,7 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 	var readErr error
 	chunks := make(chan []byte, 16)
 	wg.Go(func() {
-		defer close(chunks)
-		buf := make([]byte, 4096)
-		for {
-			n, err := sess.Read(buf)
-			if n > 0 {
-				select {
-				case chunks <- append([]byte(nil), buf[:n]...):
-				case <-ctx.Done():
-					return
-				}
-			}
-			if err != nil {
-				readErr = err
-				return
-			}
-		}
+		readErr = readSession(ctx, sess, chunks)
 	})
 	outputDone := make(chan error, 1)
 	wg.Go(func() {
@@ -166,17 +122,7 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 
 	code, err := sess.Wait()
 	stopInput()
-	var sinkErr error
-	select {
-	case sinkErr = <-outputDone:
-	case <-time.After(250 * time.Millisecond):
-		if d, ok := sess.(interface{ BeginDrain() }); ok {
-			d.BeginDrain()
-		} else {
-			closeSession()
-		}
-		sinkErr = <-outputDone
-	}
+	sinkErr := drainOutput(sess, outputDone, closeSession)
 	cancel()
 	wg.Wait()
 	// A ConPTY watchdog timeout means the reader lost part of the output.
@@ -192,111 +138,188 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 	return code, err
 }
 
+func runBypass(ctx context.Context, cfg RunConfig) (int, error) {
+	if len(cfg.Args) == 0 {
+		return 0, nil
+	}
+	c := exec.CommandContext(ctx, cfg.Args[0], cfg.Args[1:]...) // #nosec G204 -- bypass executes the caller-selected command directly, without a shell.
+	c.Stdin = cfg.Stdin
+	c.Stdout = cfg.Stdout
+	c.Stderr = os.Stderr
+	if err := c.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode(), nil
+		}
+		return 1, err
+	}
+	return 0, nil
+}
+
+func openSession(ctx context.Context, cfg RunConfig, cols, rows uint16) (pty.Session, error) {
+	if cfg.Session != nil {
+		return cfg.Session, nil
+	}
+	cmd := pty.Config{Cols: cols, Rows: rows}
+	if len(cfg.Args) > 0 {
+		cmd.Command, cmd.Args = cfg.Args[0], cfg.Args[1:]
+	}
+	return startSession(ctx, cmd)
+}
+
+func readSession(ctx context.Context, sess pty.Session, chunks chan<- []byte) error {
+	defer close(chunks)
+	buf := make([]byte, 4096)
+	for {
+		n, err := sess.Read(buf)
+		if n > 0 {
+			select {
+			case chunks <- append([]byte(nil), buf[:n]...):
+			case <-ctx.Done():
+				return nil
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func drainOutput(sess pty.Session, outputDone <-chan error, closeSession func()) error {
+	select {
+	case err := <-outputDone:
+		return err
+	case <-time.After(250 * time.Millisecond):
+		if d, ok := sess.(interface{ BeginDrain() }); ok {
+			d.BeginDrain()
+		} else {
+			closeSession()
+		}
+		return <-outputDone
+	}
+}
+
 func renderOutput(ctx context.Context, cfg RunConfig, parser *vt.Parser, rnd *render.Renderer, chunks <-chan []byte) error {
 	if pipe, ok := cfg.Stdout.(*io.PipeWriter); ok {
 		stop := context.AfterFunc(ctx, func() { _ = pipe.CloseWithError(ctx.Err()) })
 		defer stop()
 	}
-	var sinkErr error
-	write := func(data []byte) {
-		if sinkErr != nil || len(data) == 0 || cfg.Stdout == nil {
-			return
-		}
-		var n int
-		if w, ok := cfg.Stdout.(interface {
-			WriteContext(context.Context, []byte) (int, error)
-		}); ok {
-			n, sinkErr = w.WriteContext(ctx, data)
-		} else {
-			n, sinkErr = cfg.Stdout.Write(data)
-		}
-		if sinkErr != nil && ctx.Err() != nil && errors.Is(sinkErr, io.ErrClosedPipe) {
-			sinkErr = ctx.Err()
-		}
-		if sinkErr == nil && n != len(data) {
-			sinkErr = io.ErrShortWrite
-		}
-	}
-	g := parser.Grid
-	var outBuf []byte
-	var altSan PassthroughSanitizer
-	prevSCPDir := ""
-	prevSync := false
+
+	out := screenOutput{ctx: ctx, stdout: cfg.Stdout, dir: cfg.Dir, parser: parser, rnd: rnd}
 	defer rnd.EndSyncUpdate()
-	updateModes := func() {
-		rnd.ExplicitBypass = parser.ExplicitBidi
-		if parser.SCPDir != prevSCPDir {
-			prevSCPDir = parser.SCPDir
-			if cfg.Dir == "" && parser.SCPDir != "" {
-				rnd.SetDir(parser.SCPDir)
-			}
-		}
-		if parser.SyncMode != prevSync {
-			if parser.SyncMode {
-				rnd.BeginSyncUpdate()
-			} else {
-				rnd.EndSyncUpdate()
-			}
-			prevSync = parser.SyncMode
-		}
-	}
-	dirty := false
-	flush := func() {
-		if !dirty || g.AltActive || rnd.IsSyncActive() || cfg.Stdout == nil {
-			return
-		}
-		outBuf = rnd.RenderANSI(g, outBuf)
-		write(outBuf)
-		dirty = false
-	}
-	beforeAlt := func(seq []byte) {
-		updateModes()
-		dirty = true
-		rnd.EndSyncUpdate()
-		flush()
-		altSan.Reset()
-		write(altSan.Sanitize(seq))
-	}
+
 	frame := time.NewTicker(render.FrameTick)
 	defer frame.Stop()
 	timer := time.NewTimer(render.CoalesceWindow)
 	timer.Stop()
 	defer timer.Stop()
-	for sinkErr == nil {
+	for out.err == nil {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case chunk, ok := <-chunks:
 			if !ok {
 				rnd.EndSyncUpdate()
-				flush()
-				return sinkErr
+				out.flush()
+				return out.err
 			}
-			for len(chunk) > 0 && sinkErr == nil {
-				alt := g.AltActive
-				n := parser.FeedScreen(chunk, beforeAlt)
-				updateModes()
-				if alt {
-					write(altSan.Sanitize(chunk[:n]))
-					if !g.AltActive {
-						// DECRST already restored the host's primary screen.
-						g.ClearDirty()
-					}
-				} else if !g.AltActive {
-					dirty = true
-				}
-				chunk = chunk[n:]
-			}
-			if dirty {
+			out.consume(chunk)
+			if out.dirty {
 				timer.Reset(render.CoalesceWindow)
 			}
 		case <-timer.C:
-			flush()
+			out.flush()
 		case <-frame.C:
-			flush()
+			out.flush()
 		}
 	}
-	return sinkErr
+	return out.err
+}
+
+type screenOutput struct {
+	ctx             context.Context
+	stdout          io.Writer
+	err             error
+	parser          *vt.Parser
+	rnd             *render.Renderer
+	dir, prevSCPDir string
+	outBuf          []byte
+	altSan          PassthroughSanitizer
+	dirty, prevSync bool
+}
+
+func (o *screenOutput) write(data []byte) {
+	if o.err != nil || len(data) == 0 || o.stdout == nil {
+		return
+	}
+	var n int
+	if w, ok := o.stdout.(interface {
+		WriteContext(context.Context, []byte) (int, error)
+	}); ok {
+		n, o.err = w.WriteContext(o.ctx, data)
+	} else {
+		n, o.err = o.stdout.Write(data)
+	}
+	if o.err != nil && o.ctx.Err() != nil && errors.Is(o.err, io.ErrClosedPipe) {
+		o.err = o.ctx.Err()
+	}
+	if o.err == nil && n != len(data) {
+		o.err = io.ErrShortWrite
+	}
+}
+
+func (o *screenOutput) updateModes() {
+	o.rnd.ExplicitBypass = o.parser.ExplicitBidi
+	if o.parser.SCPDir != o.prevSCPDir {
+		o.prevSCPDir = o.parser.SCPDir
+		if o.dir == "" && o.parser.SCPDir != "" {
+			o.rnd.SetDir(o.parser.SCPDir)
+		}
+	}
+	if o.parser.SyncMode != o.prevSync {
+		if o.parser.SyncMode {
+			o.rnd.BeginSyncUpdate()
+		} else {
+			o.rnd.EndSyncUpdate()
+		}
+		o.prevSync = o.parser.SyncMode
+	}
+}
+
+func (o *screenOutput) flush() {
+	if !o.dirty || o.parser.Grid.AltActive || o.rnd.IsSyncActive() || o.stdout == nil {
+		return
+	}
+	o.outBuf = o.rnd.RenderANSI(o.parser.Grid, o.outBuf)
+	o.write(o.outBuf)
+	o.dirty = false
+}
+
+func (o *screenOutput) beforeAlt(seq []byte) {
+	o.updateModes()
+	o.dirty = true
+	o.rnd.EndSyncUpdate()
+	o.flush()
+	o.altSan.Reset()
+	o.write(o.altSan.Sanitize(seq))
+}
+
+func (o *screenOutput) consume(chunk []byte) {
+	for len(chunk) > 0 && o.err == nil {
+		alt := o.parser.Grid.AltActive
+		n := o.parser.FeedScreen(chunk, o.beforeAlt)
+		o.updateModes()
+		if alt {
+			o.write(o.altSan.Sanitize(chunk[:n]))
+			if !o.parser.Grid.AltActive {
+				// DECRST already restored the host's primary screen.
+				o.parser.Grid.ClearDirty()
+			}
+		} else if !o.parser.Grid.AltActive {
+			o.dirty = true
+		}
+		chunk = chunk[n:]
+	}
 }
 
 // DoctorReport is the JSON output of `bayan doctor --json`.

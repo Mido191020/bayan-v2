@@ -43,32 +43,8 @@ func renderLine(line string, cols, flags uint32) string {
 			if clipped {
 				break
 			}
-			runes := shaper.UnshapePresentationForms([]rune(part), nil)
-			if flags&a11y == 0 {
-				glyphs := shaper.Shape(runes, &shape)
-				runes = runes[:0]
-				for _, g := range glyphs {
-					runes = append(runes, g.Rune)
-				}
-				runes, _ = bidi.ReorderLogicalToVisual(runes, bidi.ParagraphDir(flags&3), &reorder)
-				runes = slices.DeleteFunc(runes, func(r rune) bool {
-					return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
-				})
-			}
-			for cluster := range width.Clusters(string(runes)) {
-				if cluster.Text == "\t" && cols != 0 {
-					spaces := min(8-cells%8, int64(cols)-cells)
-					out.WriteString("        "[:spaces])
-					cells += spaces
-					continue
-				}
-				cells += int64(cluster.Width)
-				if cols != 0 && cells > int64(cols) {
-					clipped = true
-					break
-				}
-				out.WriteString(cluster.Text)
-			}
+			visual := visualRun(part, flags, &shape, &reorder)
+			cells, clipped = writeClusters(&out, visual, cells, int64(cols))
 		}
 		if !esc {
 			break
@@ -81,6 +57,39 @@ func renderLine(line string, cols, flags uint32) string {
 		line = rest[n:]
 	}
 	return out.String()
+}
+
+func visualRun(part string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch) string {
+	runes := shaper.UnshapePresentationForms([]rune(part), nil)
+	if flags&a11y == 0 {
+		glyphs := shaper.Shape(runes, shape)
+		runes = runes[:0]
+		for _, g := range glyphs {
+			runes = append(runes, g.Rune)
+		}
+		runes, _ = bidi.ReorderLogicalToVisual(runes, bidi.ParagraphDir(flags&3), reorder)
+		runes = slices.DeleteFunc(runes, func(r rune) bool {
+			return r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
+		})
+	}
+	return string(runes)
+}
+
+func writeClusters(out *strings.Builder, visual string, cells, cols int64) (int64, bool) {
+	for cluster := range width.Clusters(visual) {
+		if cluster.Text == "\t" && cols != 0 {
+			spaces := min(8-cells%8, cols-cells)
+			out.WriteString("        "[:spaces])
+			cells += spaces
+			continue
+		}
+		cells += int64(cluster.Width)
+		if cols != 0 && cells > cols {
+			return cells, true
+		}
+		out.WriteString(cluster.Text)
+	}
+	return cells, false
 }
 
 func unsafeQuery(seq string) bool {
@@ -112,22 +121,27 @@ func escapeLength(s string) int {
 			}
 		}
 	case ']':
-		for i := 1; i < len(s); i++ {
-			if s[i] == 7 {
-				return i + 1
-			}
-			if s[i] == 0x1b {
-				if i+1 < len(s) && s[i+1] == '\\' {
-					return i + 2
-				}
-				return i
-			}
-		}
+		return oscLength(s)
 	default:
 		if s[0] >= 0x30 && s[0] <= 0x7e {
 			return 1
 		}
 		return 0
+	}
+	return len(s)
+}
+
+func oscLength(s string) int {
+	for i := 1; i < len(s); i++ {
+		if s[i] == 7 {
+			return i + 1
+		}
+		if s[i] == 0x1b {
+			if i+1 < len(s) && s[i+1] == '\\' {
+				return i + 2
+			}
+			return i
+		}
 	}
 	return len(s)
 }
