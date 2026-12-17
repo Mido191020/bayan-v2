@@ -102,69 +102,68 @@ func (r *Renderer) RenderGrid(g *grid.Grid, dst []byte) []byte {
 	for y := 0; y < g.Rows; y++ {
 		r.rowBuf = g.RowRunes(y, r.rowBuf)
 		if len(r.rowBuf) > 0 {
-			if r.A11yMode {
-				// A11y purity: sanitize and emit logical order (zero U+FE70..FEFF)
-				r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
-				for _, ch := range r.sanBuf {
-					dst = utf8.AppendRune(dst, ch)
-				}
-			} else {
-				// Pipeline order: Sanitize -> SplitBarriers/PreIsolate -> Shape (LOGICAL) -> BiDi (VISUAL)
-				r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
-				if bidi.IsASCIIRunes(r.sanBuf) {
-					for _, ch := range r.sanBuf {
-						dst = utf8.AppendRune(dst, ch)
-					}
-					if y+1 < g.Rows {
-						dst = append(dst, '\n')
-					}
-					continue
-				}
-				rowStr := string(r.sanBuf)
-				segs := isolate.SplitBarriers(rowStr)
-				hasTable := false
-				for _, seg := range segs {
-					if seg == "│" {
-						hasTable = true
-						break
-					}
-				}
-				for _, seg := range segs {
-					if seg == "│" || seg == "|" || seg == "\t" {
-						dst = append(dst, seg...)
-						continue
-					}
-					if !hasTable && len(segs) > 1 && len(seg) > 1 && seg[0] == ' ' {
-						dst = append(dst, ' ')
-						seg = seg[1:]
-					}
-					isoSeg := isolate.PreIsolate(seg)
-					r.unshapeBuf = shaper.UnshapePresentationForms([]rune(isoSeg), r.unshapeBuf)
-					glyphs := shaper.Shape(r.unshapeBuf, &r.shapeScr)
-					r.visBuf = r.visBuf[:0]
-					for _, gl := range glyphs {
-						r.visBuf = append(r.visBuf, gl.Rune)
-					}
-					vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, r.Dir, &r.bidiScr)
-					for _, ch := range vis {
-						if (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069) {
-							continue
-						}
-						dst = utf8.AppendRune(dst, ch)
-					}
-					if hasTable && r.shapeScr.CollapsedCells > 0 {
-						for p := 0; p < r.shapeScr.CollapsedCells; p++ {
-							dst = append(dst, ' ')
-						}
-					}
-				}
-			}
+			r.sanBuf = security.SanitizeRunes(r.rowBuf, r.sanBuf)
+			dst = r.appendPlainRow(dst)
 		}
 		if y+1 < g.Rows {
 			dst = append(dst, '\n')
 		}
 	}
 	return dst
+}
+
+func (r *Renderer) appendPlainRow(dst []byte) []byte {
+	if r.A11yMode || bidi.IsASCIIRunes(r.sanBuf) {
+		for _, ch := range r.sanBuf {
+			dst = utf8.AppendRune(dst, ch)
+		}
+		return dst
+	}
+	segs := isolate.SplitBarriers(string(r.sanBuf))
+	hasTable := slices.Contains(segs, "│")
+	for _, seg := range segs {
+		switch seg {
+		case "│", "|", "\t":
+			dst = append(dst, seg...)
+			continue
+		}
+		if !hasTable && len(segs) > 1 && len(seg) > 1 && seg[0] == ' ' {
+			dst = append(dst, ' ')
+			seg = seg[1:]
+		}
+		dst = r.appendSegment(dst, seg, hasTable)
+	}
+	return dst
+}
+
+func (r *Renderer) appendSegment(dst []byte, seg string, hasTable bool) []byte {
+	r.unshapeBuf = shaper.UnshapePresentationForms([]rune(isolate.PreIsolate(seg)), r.unshapeBuf)
+	vis, _ := r.shapeVisual()
+	for _, ch := range vis {
+		if !isDirectionControl(ch) {
+			dst = utf8.AppendRune(dst, ch)
+		}
+	}
+	if hasTable {
+		for range r.shapeScr.CollapsedCells {
+			dst = append(dst, ' ')
+		}
+	}
+	return dst
+}
+
+func isDirectionControl(ch rune) bool {
+	return (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069)
+}
+
+func (r *Renderer) shapeVisual() ([]rune, []shaper.ShapedGlyph) {
+	glyphs := shaper.Shape(r.unshapeBuf, &r.shapeScr)
+	r.visBuf = r.visBuf[:0]
+	for _, gl := range glyphs {
+		r.visBuf = append(r.visBuf, gl.Rune)
+	}
+	vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, r.Dir, &r.bidiScr)
+	return vis, glyphs
 }
 
 // Sanitization only deletes runes and appends balancing controls.
@@ -190,8 +189,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	if r.IsSyncActive() {
 		return dst
 	}
-	var lastStyle unique.Handle[grid.Style]
-	var lastLink unique.Handle[grid.Hyperlink]
+	var state ansiState
 	for y := 0; y < g.Rows; y++ {
 		if !g.IsDirty(y) {
 			continue
@@ -213,77 +211,73 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		if isFenceRunes(r.sanBuf) {
 			_ = r.isolator.ProcessLine(string(r.sanBuf))
 		}
-		rowBase := y * g.Cols
+		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
 		if r.A11yMode || r.ExplicitBypass || r.isolator.InFence || bidi.IsASCIIRunes(r.sanBuf) {
 			for x, ch := range r.sanBuf {
-				if x >= len(r.columns) {
-					dst = utf8.AppendRune(dst, ch)
-					continue
-				}
-				cell := g.Cells[rowBase+r.columns[x]]
-				if cell.Style != lastStyle {
-					dst = appendSGR(dst, valueOrZero(cell.Style))
-					lastStyle = cell.Style
-				}
-				if cell.Link != lastLink {
-					dst = appendOSC8(dst, valueOrZero(cell.Link))
-					lastLink = cell.Link
-				}
-				dst = utf8.AppendRune(dst, ch)
+				dst = state.appendRune(dst, row, r.columns, x, ch)
 			}
 			continue
 		}
-		r.unshapeBuf = shaper.UnshapePresentationForms(r.sanBuf, r.unshapeBuf)
-		// Each lam-alef presentation form expands into two runes from one cell.
-		if extra := len(r.unshapeBuf) - len(r.sanBuf); extra > 0 {
-			r.columns = slices.Grow(r.columns, extra)[:len(r.columns)+extra]
-			for i, j := len(r.columns)-extra-1, len(r.columns)-1; i >= 0; i-- {
-				r.columns[j] = r.columns[i]
-				j--
-				if r.sanBuf[i] >= 0xfef5 && r.sanBuf[i] <= 0xfefc {
-					r.columns[j] = r.columns[i]
-					j--
-				}
-			}
-		}
-		glyphs := shaper.Shape(r.unshapeBuf, &r.shapeScr)
-		r.visBuf = r.visBuf[:0]
-		for _, gl := range glyphs {
-			r.visBuf = append(r.visBuf, gl.Rune)
-		}
-		vis, _ := bidi.ReorderLogicalToVisual(r.visBuf, r.Dir, &r.bidiScr)
-		order := r.bidiScr.VisualOrder()
-		for vIdx, ch := range vis {
-			if (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069) {
-				continue
-			}
-			srcIdx := vIdx
-			if vIdx < len(order) {
-				gIdx := order[vIdx]
-				if gIdx >= 0 && gIdx < len(glyphs) {
-					srcIdx = int(glyphs[gIdx].SourceIdx)
-				}
-			}
-			if srcIdx >= 0 && srcIdx < len(r.columns) {
-				cell := g.Cells[rowBase+r.columns[srcIdx]]
-				if cell.Style != lastStyle {
-					dst = appendSGR(dst, valueOrZero(cell.Style))
-					lastStyle = cell.Style
-				}
-				if cell.Link != lastLink {
-					dst = appendOSC8(dst, valueOrZero(cell.Link))
-					lastLink = cell.Link
-				}
-			}
-			dst = utf8.AppendRune(dst, ch)
-		}
+		dst = r.appendVisualRow(dst, row, &state)
 	}
 	g.ClearDirty()
-	if lastLink != (unique.Handle[grid.Hyperlink]{}) {
+	if state.link != (unique.Handle[grid.Hyperlink]{}) {
 		dst = append(dst, "\x1b]8;;\x1b\\"...)
 	}
-	if lastStyle != (unique.Handle[grid.Style]{}) {
+	if state.style != (unique.Handle[grid.Style]{}) {
 		dst = append(dst, "\x1b[0m"...)
+	}
+	return dst
+}
+
+type ansiState struct {
+	style unique.Handle[grid.Style]
+	link  unique.Handle[grid.Hyperlink]
+}
+
+func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src int, ch rune) []byte {
+	if src >= 0 && src < len(cols) {
+		cell := row[cols[src]]
+		if cell.Style != state.style {
+			dst = appendSGR(dst, valueOrZero(cell.Style))
+			state.style = cell.Style
+		}
+		if cell.Link != state.link {
+			dst = appendOSC8(dst, valueOrZero(cell.Link))
+			state.link = cell.Link
+		}
+	}
+	return utf8.AppendRune(dst, ch)
+}
+
+func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState) []byte {
+	r.unshapeBuf = shaper.UnshapePresentationForms(r.sanBuf, r.unshapeBuf)
+	// Each lam-alef presentation form expands into two runes from one cell.
+	if extra := len(r.unshapeBuf) - len(r.sanBuf); extra > 0 {
+		r.columns = slices.Grow(r.columns, extra)[:len(r.columns)+extra]
+		for i, j := len(r.columns)-extra-1, len(r.columns)-1; i >= 0; i-- {
+			r.columns[j] = r.columns[i]
+			j--
+			if r.sanBuf[i] >= 0xfef5 && r.sanBuf[i] <= 0xfefc {
+				r.columns[j] = r.columns[i]
+				j--
+			}
+		}
+	}
+	vis, glyphs := r.shapeVisual()
+	order := r.bidiScr.VisualOrder()
+	for vIdx, ch := range vis {
+		if isDirectionControl(ch) {
+			continue
+		}
+		srcIdx := vIdx
+		if vIdx < len(order) {
+			gIdx := order[vIdx]
+			if gIdx >= 0 && gIdx < len(glyphs) {
+				srcIdx = int(glyphs[gIdx].SourceIdx)
+			}
+		}
+		dst = state.appendRune(dst, row, r.columns, srcIdx, ch)
 	}
 	return dst
 }
@@ -305,53 +299,37 @@ func appendSGR(dst []byte, st grid.Style) []byte {
 			dst = strconv.AppendInt(dst, int64(bit+1), 10)
 		}
 	}
-	if st.FG != 0 {
-		switch st.FG >> 24 {
-		case 1:
-			c := st.FG & 0xFF
-			if c < 8 {
-				dst = append(dst, ';')
-				dst = strconv.AppendInt(dst, int64(30+c), 10)
-			} else {
-				dst = append(dst, ';')
-				dst = strconv.AppendInt(dst, int64(90+c-8), 10)
-			}
-		case 2:
-			dst = append(dst, ";38;5;"...)
-			dst = strconv.AppendInt(dst, int64(st.FG&0xFF), 10)
-		case 3:
-			dst = append(dst, ";38;2;"...)
-			dst = strconv.AppendInt(dst, int64((st.FG>>16)&0xFF), 10)
-			dst = append(dst, ';')
-			dst = strconv.AppendInt(dst, int64((st.FG>>8)&0xFF), 10)
-			dst = append(dst, ';')
-			dst = strconv.AppendInt(dst, int64(st.FG&0xFF), 10)
-		}
-	}
-	if st.BG != 0 {
-		switch st.BG >> 24 {
-		case 1:
-			c := st.BG & 0xFF
-			if c < 8 {
-				dst = append(dst, ';')
-				dst = strconv.AppendInt(dst, int64(40+c), 10)
-			} else {
-				dst = append(dst, ';')
-				dst = strconv.AppendInt(dst, int64(100+c-8), 10)
-			}
-		case 2:
-			dst = append(dst, ";48;5;"...)
-			dst = strconv.AppendInt(dst, int64(st.BG&0xFF), 10)
-		case 3:
-			dst = append(dst, ";48;2;"...)
-			dst = strconv.AppendInt(dst, int64((st.BG>>16)&0xFF), 10)
-			dst = append(dst, ';')
-			dst = strconv.AppendInt(dst, int64((st.BG>>8)&0xFF), 10)
-			dst = append(dst, ';')
-			dst = strconv.AppendInt(dst, int64(st.BG&0xFF), 10)
-		}
-	}
+	dst = appendColor(dst, st.FG, 30)
+	dst = appendColor(dst, st.BG, 40)
 	return append(dst, 'm')
+}
+
+// SGR uses bases 30 and 40 for foreground and background colors.
+func appendColor(dst []byte, color uint32, base int64) []byte {
+	switch color >> 24 {
+	case 1:
+		index := int64(color & 0xff)
+		if index >= 8 {
+			base += 60
+			index -= 8
+		}
+		dst = append(dst, ';')
+		dst = strconv.AppendInt(dst, base+index, 10)
+	case 2, 3:
+		dst = append(dst, ';')
+		dst = strconv.AppendInt(dst, base+8, 10)
+		if color>>24 == 2 {
+			dst = append(dst, ";5;"...)
+		} else {
+			dst = append(dst, ";2;"...)
+			dst = strconv.AppendInt(dst, int64((color>>16)&0xff), 10)
+			dst = append(dst, ';')
+			dst = strconv.AppendInt(dst, int64((color>>8)&0xff), 10)
+			dst = append(dst, ';')
+		}
+		dst = strconv.AppendInt(dst, int64(color&0xff), 10)
+	}
+	return dst
 }
 
 func appendOSC8(dst []byte, lk grid.Hyperlink) []byte {

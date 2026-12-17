@@ -120,17 +120,7 @@ func LookupJoin(r rune) JoinType {
 	}
 	// Arabic Extended-B (0870..089F) & Arabic Extended-A (08A0..08FF)
 	if r >= 0x0870 && r <= 0x08FF {
-		switch {
-		case (r >= 0x08D3 && r <= 0x08E1) || (r >= 0x08E3 && r <= 0x08FF) || (r >= 0x0898 && r <= 0x089F):
-			return JoinT
-		case r == 0x08AA || r == 0x08AB || r == 0x08AC || r == 0x08AE || r == 0x08B1 || r == 0x08B2 ||
-			r == 0x08B9 || r == 0x088E:
-			return JoinR
-		case (r >= 0x08A0 && r <= 0x08C8) || (r >= 0x0889 && r <= 0x088D):
-			return JoinD
-		default:
-			return JoinU
-		}
+		return extendedArabicJoin(r)
 	}
 	// Combining marks are Transparent
 	if (r >= 0x0300 && r <= 0x036F) || (r >= 0xFE00 && r <= 0xFE0F) || r == 0x200D {
@@ -140,6 +130,20 @@ func LookupJoin(r rune) JoinType {
 		return JoinT
 	}
 	return JoinU
+}
+
+func extendedArabicJoin(r rune) JoinType {
+	switch {
+	case (r >= 0x08D3 && r <= 0x08E1) || (r >= 0x08E3 && r <= 0x08FF) || (r >= 0x0898 && r <= 0x089F):
+		return JoinT
+	case r == 0x08AA || r == 0x08AB || r == 0x08AC || r == 0x08AE || r == 0x08B1 || r == 0x08B2 ||
+		r == 0x08B9 || r == 0x088E:
+		return JoinR
+	case (r >= 0x08A0 && r <= 0x08C8) || (r >= 0x0889 && r <= 0x088D):
+		return JoinD
+	default:
+		return JoinU
+	}
 }
 
 // LookupWidth returns the terminal display width (0, 1, or 2) for r.
@@ -162,23 +166,31 @@ func LookupWidth(r rune) int {
 	if r == 0x06E5 || r == 0x06E6 {
 		return 1
 	}
-	if LookupBidi(r) == BidiNSM || LookupBidi(r) == BidiBN || isZeroWidth(r) {
+	if bc := LookupBidi(r); bc == BidiNSM || bc == BidiBN || isZeroWidth(r) {
 		return 0
 	}
-	// Wide East Asian ranges
-	if (r >= 0x1100 && r <= 0x115F) ||
-		(r >= 0x2E80 && r <= 0xA4CF && r != 0x303F) ||
-		(r >= 0xAC00 && r <= 0xD7A3) ||
-		(r >= 0xF900 && r <= 0xFAFF) ||
-		(r >= 0xFE10 && r <= 0xFE19) ||
-		(r >= 0xFE30 && r <= 0xFE6F) ||
-		(r >= 0xFF00 && r <= 0xFF60) ||
-		(r >= 0xFFE0 && r <= 0xFFE6) ||
-		(r >= 0x1F300 && r <= 0x1FAFF) ||
-		(r >= 0x20000 && r <= 0x3FFFF) {
+	if isWide(r) {
 		return 2
 	}
 	return 1
+}
+
+// Wide East Asian and emoji ranges.
+func isWide(r rune) bool {
+	switch {
+	case r >= 0x1100 && r <= 0x115F,
+		r >= 0x2E80 && r <= 0xA4CF && r != 0x303F,
+		r >= 0xAC00 && r <= 0xD7A3,
+		r >= 0xF900 && r <= 0xFAFF,
+		r >= 0xFE10 && r <= 0xFE19,
+		r >= 0xFE30 && r <= 0xFE6F,
+		r >= 0xFF00 && r <= 0xFF60,
+		r >= 0xFFE0 && r <= 0xFFE6,
+		r >= 0x1F300 && r <= 0x1FAFF,
+		r >= 0x20000 && r <= 0x3FFFF:
+		return true
+	}
+	return false
 }
 
 // LookupMirror returns the Bidi_Mirrored glyph for r, if any.

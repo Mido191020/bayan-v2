@@ -133,32 +133,25 @@ func Shape(logical []rune, s *Scratch) []ShapedGlyph {
 
 	for i := 0; i < n; i++ {
 		r := logical[i]
-		// Lam + [Mn*] + Alef ligature
-		if r == 0x0644 && i+1 < n {
-			j := i + 1
-			for j < n && (ucd.LookupJoin(logical[j]) == ucd.JoinT || ucd.LookupBidi(logical[j]) == ucd.BidiNSM) {
-				j++
-			}
-			if j < n {
-				if lig, ok := lamAlefLigature(logical[j], joinsPrev(logical, i)); ok {
+		if r == 0x0644 {
+			if lig, j := findLamAlef(logical, i); j != i {
+				s.Glyphs = append(s.Glyphs, ShapedGlyph{
+					Rune:      lig,
+					SourceIdx: uint32(i),
+					Form:      FormIsolated,
+					Collapsed: true,
+				})
+				// Preserve all intervening [Mn*] marks (S1: zero data loss)
+				for k := i + 1; k < j; k++ {
 					s.Glyphs = append(s.Glyphs, ShapedGlyph{
-						Rune:      lig,
-						SourceIdx: uint32(i),
+						Rune:      logical[k],
+						SourceIdx: uint32(k),
 						Form:      FormIsolated,
-						Collapsed: true,
 					})
-					// Preserve all intervening [Mn*] marks (S1: zero data loss)
-					for k := i + 1; k < j; k++ {
-						s.Glyphs = append(s.Glyphs, ShapedGlyph{
-							Rune:      logical[k],
-							SourceIdx: uint32(k),
-							Form:      FormIsolated,
-						})
-					}
-					s.CollapsedCells++
-					i = j
-					continue
 				}
+				s.CollapsedCells++
+				i = j
+				continue
 			}
 		}
 
@@ -172,33 +165,7 @@ func Shape(logical []rune, s *Scratch) []ShapedGlyph {
 			continue
 		}
 
-		prevJoins := joinsPrev(logical, i)
-		nextJoins := joinsNext(logical, i)
-		jt := ucd.LookupJoin(r)
-
-		var f Form
-		switch jt {
-		case ucd.JoinR:
-			if prevJoins {
-				f = FormFinal
-			} else {
-				f = FormIsolated
-			}
-		case ucd.JoinD:
-			switch {
-			case prevJoins && nextJoins:
-				f = FormMedial
-			case prevJoins:
-				f = FormFinal
-			case nextJoins:
-				f = FormInitial
-			default:
-				f = FormIsolated
-			}
-		default:
-			f = FormIsolated
-		}
-
+		f := contextualForm(ucd.LookupJoin(r), joinsPrev(logical, i), joinsNext(logical, i))
 		s.Glyphs = append(s.Glyphs, ShapedGlyph{
 			Rune:      forms[f],
 			SourceIdx: uint32(i),
@@ -206,6 +173,37 @@ func Shape(logical []rune, s *Scratch) []ShapedGlyph {
 		})
 	}
 	return s.Glyphs
+}
+
+func contextualForm(jt ucd.JoinType, prevJoins, nextJoins bool) Form {
+	if jt == ucd.JoinD && nextJoins {
+		if prevJoins {
+			return FormMedial
+		}
+		return FormInitial
+	}
+	if (jt == ucd.JoinR || jt == ucd.JoinD) && prevJoins {
+		return FormFinal
+	}
+	return FormIsolated
+}
+
+// findLamAlef returns the ligature and Alef index, or the original index on a miss.
+func findLamAlef(logical []rune, i int) (rune, int) {
+	n := len(logical)
+	j := i + 1
+	for j < n && (ucd.LookupJoin(logical[j]) == ucd.JoinT || ucd.LookupBidi(logical[j]) == ucd.BidiNSM) {
+		j++
+	}
+
+	if j == n {
+		return 0, i
+	}
+	lig, ok := lamAlefLigature(logical[j], joinsPrev(logical, i))
+	if !ok {
+		return 0, i
+	}
+	return lig, j
 }
 
 func lamAlefLigature(alef rune, prevJoins bool) (rune, bool) {

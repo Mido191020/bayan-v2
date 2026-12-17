@@ -14,8 +14,22 @@ linters:
     - unused
     - ineffassign
     - gosec
+    - nolintlint
+    - interfacebloat
+    - dupl
+    - gocognit
 
   settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    interfacebloat:
+      max: 6
+    dupl:
+      threshold: 120
+    gocognit:
+      min-complexity: 18
+
     govet:
       enable:
         - fieldalignment
@@ -68,3 +82,4 @@ linters:
         linters:
           - forbidigo
           - gosec
+          - gocognit

@@ -35,22 +35,22 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 	}
 	ptm := os.NewFile(uintptr(ptmFd), "/dev/ptmx")
 
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(ptmFd), uintptr(unix.TIOCPTYGRANT), 0); errno != 0 {
+	if err := unix.IoctlSetInt(ptmFd, unix.TIOCPTYGRANT, 0); err != nil {
 		_ = ptm.Close()
-		return nil, fmt.Errorf("pty: TIOCPTYGRANT: %w", errno)
+		return nil, fmt.Errorf("pty: TIOCPTYGRANT: %w", err)
 	}
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(ptmFd), uintptr(unix.TIOCPTYUNLK), 0); errno != 0 {
+	if err := unix.IoctlSetInt(ptmFd, unix.TIOCPTYUNLK, 0); err != nil {
 		_ = ptm.Close()
-		return nil, fmt.Errorf("pty: TIOCPTYUNLK: %w", errno)
+		return nil, fmt.Errorf("pty: TIOCPTYUNLK: %w", err)
 	}
 
 	var nameBuf [128]byte
-	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(ptmFd), uintptr(unix.TIOCPTYGNAME), uintptr(unsafe.Pointer(&nameBuf[0]))); errno != 0 {
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(ptmFd), uintptr(unix.TIOCPTYGNAME), uintptr(unsafe.Pointer(&nameBuf[0]))); errno != 0 { //nolint:staticcheck,gosec // x/sys has no TIOCPTYGNAME wrapper. Darwin writes into the fixed 128-byte buffer.
 		_ = ptm.Close()
 		return nil, fmt.Errorf("pty: TIOCPTYGNAME: %w", errno)
 	}
 	ptsName := unix.ByteSliceToString(nameBuf[:])
-	pts, err := os.OpenFile(ptsName, os.O_RDWR, 0)
+	pts, err := os.OpenFile(ptsName, os.O_RDWR, 0) // #nosec G304 -- Device name returned by the kernel for this PTY.
 	if err != nil {
 		_ = ptm.Close()
 		return nil, fmt.Errorf("pty: open %s: %w", ptsName, err)
@@ -65,7 +65,7 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 	ws := &unix.Winsize{Row: rows, Col: cols}
 	_ = unix.IoctlSetWinsize(ptmFd, unix.TIOCSWINSZ, ws)
 
-	cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
+	cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...) // #nosec G204 -- Execute the caller-selected command directly without a shell.
 	if len(cfg.Env) > 0 {
 		cmd.Env = cfg.Env
 	}
@@ -103,11 +103,7 @@ func (s *darwinSession) Write(p []byte) (int, error) {
 func (s *darwinSession) Resize(cols, rows uint16) error {
 	cols, rows = ClampSize(cols, rows)
 	ws := &unix.Winsize{Row: rows, Col: cols}
-	_, _, errno := unix.Syscall(unix.SYS_IOCTL, s.ptm.Fd(), uintptr(unix.TIOCSWINSZ), uintptr(unsafe.Pointer(ws)))
-	if errno != 0 {
-		return errno
-	}
-	return nil
+	return unix.IoctlSetWinsize(int(s.ptm.Fd()), unix.TIOCSWINSZ, ws)
 }
 
 func (s *darwinSession) Wait() (int, error) {

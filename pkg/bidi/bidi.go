@@ -74,51 +74,13 @@ func (f *FilterWriter) Write(p []byte) (int, error) {
 		f.buf = append(f.buf, b)
 		switch f.state {
 		case textRun:
-			switch {
-			case b == 0x1b:
-				f.state = escape
-			case b < 0x20 || b == 0x7f:
-				f.emit(f.buf)
-			case b == 0x85 || b == 0xa8 || b == 0xa9:
-				r, n := utf8.DecodeLastRune(f.buf)
-				if r == '\u0085' || r == '\u2028' || r == '\u2029' {
-					sep := f.buf[len(f.buf)-n:]
-					f.buf = f.buf[:len(f.buf)-n]
-					if err := f.Flush(); err != nil {
-						return i + 1, err
-					}
-					f.emit(sep)
-				}
-			}
+			f.consumeText(b)
 		case escape:
-			switch b {
-			case '[':
-				f.state = csi
-			case ']', 'P', 'X', '^', '_':
-				f.osc = b == ']'
-				f.state = controlString
-			default:
-				if b >= 0x20 && b <= 0x2f {
-					f.state = intermediate
-				} else {
-					f.emit(f.buf)
-				}
-			}
+			f.consumeEscape(b)
 		case intermediate, csi:
-			if b == 0x1b {
-				f.state = escape
-			} else if b == 0x18 || b == 0x1a || (b >= 0x40 && b <= 0x7e) || (f.state == intermediate && b >= 0x30) {
-				f.emit(f.buf)
-			}
+			f.consumeCSI(b)
 		case controlString, stringEscape:
-			switch {
-			case (f.state == stringEscape && b == '\\') || (f.osc && b == 7) || b == 0x18 || b == 0x1a:
-				f.emit(f.buf)
-			case b == 0x1b:
-				f.state = stringEscape
-			default:
-				f.state = controlString
-			}
+			f.consumeString(b)
 		}
 		// Stream long controls verbatim, retaining parser state across chunks.
 		if f.state != textRun && len(f.buf) >= controlChunk {
@@ -131,6 +93,60 @@ func (f *FilterWriter) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+func (f *FilterWriter) consumeText(b byte) {
+	switch {
+	case b == 0x1b:
+		f.state = escape
+	case b < 0x20 || b == 0x7f:
+		f.emit(f.buf)
+	case b == 0x85 || b == 0xa8 || b == 0xa9:
+		r, n := utf8.DecodeLastRune(f.buf)
+		if r == '\u0085' || r == '\u2028' || r == '\u2029' {
+			sep := f.buf[len(f.buf)-n:]
+			f.buf = f.buf[:len(f.buf)-n]
+			if err := f.Flush(); err != nil {
+				return
+			}
+			f.emit(sep)
+		}
+	}
+}
+
+func (f *FilterWriter) consumeEscape(b byte) {
+	switch b {
+	case '[':
+		f.state = csi
+	case ']', 'P', 'X', '^', '_':
+		f.osc = b == ']'
+		f.state = controlString
+	default:
+		if b >= 0x20 && b <= 0x2f {
+			f.state = intermediate
+		} else {
+			f.emit(f.buf)
+		}
+	}
+}
+
+func (f *FilterWriter) consumeCSI(b byte) {
+	if b == 0x1b {
+		f.state = escape
+	} else if b == 0x18 || b == 0x1a || (b >= 0x40 && b <= 0x7e) || (f.state == intermediate && b >= 0x30) {
+		f.emit(f.buf)
+	}
+}
+
+func (f *FilterWriter) consumeString(b byte) {
+	switch {
+	case (f.state == stringEscape && b == '\\') || (f.osc && b == 7) || b == 0x18 || b == 0x1a:
+		f.emit(f.buf)
+	case b == 0x1b:
+		f.state = stringEscape
+	default:
+		f.state = controlString
+	}
 }
 
 // Flush ends the current run. Incomplete VT sequences pass through verbatim.

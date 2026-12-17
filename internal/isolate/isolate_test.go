@@ -38,3 +38,15 @@ func FuzzPreIsolate(f *testing.F) {
 		_ = PreIsolate(s)
 	})
 }
+
+func TestTechnicalBoundaries(t *testing.T) {
+	for in, want := range map[string]string{
+		"x--a / -- 2026-12-15!": "x--a / -- \u20662026-12-15\u2069!",
+		"(`a b` /tmp),x":        "(\u2066`a b` /tmp\u2069),x",
+		"xhttp://host; /home|":  "x\u2066http://host\u2069; \u2066/home\u2069|",
+	} {
+		if got := PreIsolate(in); got != want {
+			t.Errorf("%q got %q want %q", in, got, want)
+		}
+	}
+}

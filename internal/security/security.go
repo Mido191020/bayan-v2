@@ -35,15 +35,11 @@ func SanitizeRunes(in []rune, out []rune) []rune {
 		case 0x202A, 0x202B, 0x202D, 0x202E:
 			openOverrides++
 		case 0x202C:
-			if openOverrides > 0 {
-				openOverrides--
-			}
+			openOverrides = max(0, openOverrides-1)
 		case 0x2066, 0x2067, 0x2068:
 			openIsolates++
 		case 0x2069:
-			if openIsolates > 0 {
-				openIsolates--
-			}
+			openIsolates = max(0, openIsolates-1)
 		}
 		out = append(out, r)
 	}
