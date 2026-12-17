@@ -18,7 +18,11 @@ func TestBidiCharacterTestConformance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	var scr Scratch
 	sc := bufio.NewScanner(f)
@@ -48,9 +52,10 @@ func TestBidiCharacterTestConformance(t *testing.T) {
 			t.Fatalf("invalid direction at line %d", lineNo)
 		}
 		dir := DirAuto
-		if paraDirVal == 0 {
+		switch paraDirVal {
+		case 0:
 			dir = DirLTR
-		} else if paraDirVal == 1 {
+		case 1:
 			dir = DirRTL
 		}
 		wantPara, err := strconv.Atoi(strings.TrimSpace(fields[2]))
@@ -85,7 +90,11 @@ func TestBidiTestConformance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	classMap := map[string]ucd.BidiClass{
 		"L": ucd.BidiL, "R": ucd.BidiR, "AL": ucd.BidiAL,

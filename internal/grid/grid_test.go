@@ -1,10 +1,28 @@
 package grid
 
 import (
+	"slices"
 	"testing"
 	"unique"
 	"unsafe"
 )
+
+func TestLeadingBidiControls(t *testing.T) {
+	g := New(4, 1)
+	st, lk := unique.Make(Style{}), unique.Make(Hyperlink{})
+	for _, r := range "\u200f\u2067" {
+		g.PutRune(r, 0, st, lk)
+	}
+	g.PutRune('ع', 1, st, lk)
+	row, cols := g.RowRunesWithColumns(0, nil, []int{})
+	if string(row) != "\u200f\u2067ع" || !slices.Equal(cols, []int{0, 0, 0}) || g.CursorX != 1 {
+		t.Fatalf("row %q, columns %v, cursor %d", string(row), cols, g.CursorX)
+	}
+	g.EraseInLine(2)
+	if got := g.RowRunes(0, nil); len(got) != 0 {
+		t.Fatalf("stale prefix %q", string(got))
+	}
+}
 
 func TestCellSize(t *testing.T) {
 	if sz := unsafe.Sizeof(Cell{}); sz > 24 {

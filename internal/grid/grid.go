@@ -1,6 +1,7 @@
 package grid
 
 import (
+	"unicode"
 	"unique"
 
 	"github.com/Mido191020/bayan-v2/internal/security"
@@ -33,28 +34,30 @@ type Cell struct {
 // Keep marks outside the 24-byte cell. Only rows with marks allocate a map.
 type rowMarks map[int][]rune
 
+const leadingControls = -1 // Row prefix, before the first cell.
+
 // Grid represents the terminal screen buffer, scrollback ring, and cursor state.
 type Grid struct {
-	Cols            int
-	Rows            int
-	CursorX         int
-	CursorY         int
-	PendingWrap     bool
-	TopMargin       int
-	BotMargin       int
-	LeftMargin      int
-	RightMargin     int
 	Cells           []Cell
 	marks, altMarks []rowMarks
 	Scrollback      [][]Cell
 	scrollMarks     []rowMarks
-	MaxScroll       int
-	AltActive       bool
-	SavedX          int
-	SavedY          int
 	AltCells        []Cell
 	DirtyRows       []uint64
+	Cols            int
+	Rows            int
+	CursorX         int
+	CursorY         int
+	TopMargin       int
+	BotMargin       int
+	LeftMargin      int
+	RightMargin     int
+	MaxScroll       int
+	SavedX          int
+	SavedY          int
 	ScrollbackBytes int
+	PendingWrap     bool
+	AltActive       bool
 }
 
 const (
@@ -123,14 +126,21 @@ func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handl
 		if !g.PendingWrap {
 			x--
 		}
-		if x < 0 || x >= g.Cols || y < 0 || y >= g.Rows {
+		if x < leadingControls || x >= g.Cols || y < 0 || y >= g.Rows {
 			return
 		}
 		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
 		if x > 0 && row[x].Rune == 0 && row[x-1].Width == 2 {
 			x--
 		}
-		if row[x].Rune == 0 || len(g.marks[y][x]) >= security.MaxCombining {
+		if x == leadingControls {
+			if !unicode.Is(unicode.Bidi_Control, r) {
+				return
+			}
+		} else if row[x].Rune == 0 {
+			return
+		}
+		if len(g.marks[y][x]) >= security.MaxCombining {
 			return
 		}
 		if g.marks[y] == nil {
@@ -437,6 +447,9 @@ func (g *Grid) EraseInLine(mode int) {
 		return
 	}
 	row := g.Cells[g.CursorY*g.Cols : (g.CursorY+1)*g.Cols]
+	if mode == 1 || mode == 2 || (mode == 0 && g.CursorX == 0) {
+		delete(g.marks[g.CursorY], leadingControls)
+	}
 	switch mode {
 	case 0:
 		for x := g.CursorX; x < g.Cols; x++ {
@@ -497,6 +510,12 @@ func (g *Grid) RowRunesWithColumns(y int, dst []rune, cols []int) ([]rune, []int
 		return dst, cols
 	}
 	row := g.Cells[y*g.Cols : (y+1)*g.Cols]
+	dst = append(dst, g.marks[y][leadingControls]...)
+	if cols != nil {
+		for range dst {
+			cols = append(cols, 0)
+		}
+	}
 	lastNonZero := -1
 	for i := len(row) - 1; i >= 0; i-- {
 		if row[i].Rune != 0 {

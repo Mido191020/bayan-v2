@@ -36,33 +36,28 @@ var (
 	procDeleteProcThreadAttr     = kernel32.NewProc("DeleteProcThreadAttributeList")
 )
 
-type coord struct {
-	X int16
-	Y int16
-}
-
-type startupInfoEx struct {
+type startupInfoEx struct { //nolint:govet // STARTUPINFOEX requires StartupInfo first for the Windows ABI.
 	StartupInfo   windows.StartupInfo
 	AttributeList unsafe.Pointer
 }
 
 type conptySession struct {
-	hpc         windows.Handle
 	inWrite     *os.File
 	outRead     *os.File
 	output      *io.PipeReader
 	drainDone   chan struct{}
 	consoleDone chan struct{}
+	done        chan struct{}
+	waitErr     error
+	hpc         windows.Handle
 	closeOnce   sync.Once
 	waitOnce    sync.Once
 	code        int
-	waitErr     error
 	proc        windows.Handle
 	thread      windows.Handle
 	job         windows.Handle
 	mu          sync.Mutex
 	draining    bool
-	done        chan struct{}
 }
 
 // Start launches cfg.Command attached to a Windows ConPTY pseudo-console.
@@ -84,15 +79,14 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 		return nil, fmt.Errorf("conpty: CreatePipe(out): %w", err)
 	}
 
-	sz := coord{X: int16(cols), Y: int16(rows)}
-	packedCoord := uintptr(uint16(sz.X)) | (uintptr(uint16(sz.Y)) << 16)
+	packedCoord := uintptr(cols) | uintptr(rows)<<16
 	var hpc windows.Handle
 	r1, _, err := procCreatePseudoConsole.Call(
 		packedCoord,
 		uintptr(inRead),
 		uintptr(outWrite),
-		0, // dwFlags = 0
-		uintptr(unsafe.Pointer(&hpc)),
+		0,                             // dwFlags = 0
+		uintptr(unsafe.Pointer(&hpc)), // #nosec G103 -- typed storage passed to the synchronous Win32 API.
 	)
 	_ = windows.CloseHandle(inRead)
 	_ = windows.CloseHandle(outWrite)
@@ -103,17 +97,17 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 	}
 
 	var attrSize uintptr
-	_, _, _ = procInitializeProcThreadAttr.Call(0, 1, 0, uintptr(unsafe.Pointer(&attrSize)))
+	_, _, _ = procInitializeProcThreadAttr.Call(0, 1, 0, uintptr(unsafe.Pointer(&attrSize))) // #nosec G103 -- typed storage passed to the synchronous Win32 API.
 	attrBuf := make([]byte, attrSize)
-	attrList := unsafe.Pointer(&attrBuf[0])
-	ok, _, err := procInitializeProcThreadAttr.Call(uintptr(attrList), 1, 0, uintptr(unsafe.Pointer(&attrSize)))
+	attrList := unsafe.Pointer(&attrBuf[0])                                                                      // #nosec G103 -- typed storage passed to the synchronous Win32 API.
+	ok, _, err := procInitializeProcThreadAttr.Call(uintptr(attrList), 1, 0, uintptr(unsafe.Pointer(&attrSize))) // #nosec G103 -- typed storage passed to the synchronous Win32 API.
 	if ok == 0 {
 		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
 		_ = windows.CloseHandle(inWrite)
 		_ = windows.CloseHandle(outRead)
 		return nil, fmt.Errorf("conpty: InitializeProcThreadAttributeList: %w", err)
 	}
-	defer procDeleteProcThreadAttr.Call(uintptr(attrList))
+	defer func() { _, _, _ = procDeleteProcThreadAttr.Call(uintptr(attrList)) }() // Win32 returns void.
 
 	ok, _, err = procUpdateProcThreadAttr.Call(
 		uintptr(attrList),
@@ -175,7 +169,7 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 	if _, err := windows.SetInformationJobObject(
 		job,
 		windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&info)),
+		uintptr(unsafe.Pointer(&info)), // #nosec G103 -- typed storage passed to the synchronous Win32 API.
 		uint32(unsafe.Sizeof(info)),
 	); err != nil {
 		_ = windows.CloseHandle(job)

@@ -40,7 +40,11 @@ func TestConPTYQuoteAndMockSession(t *testing.T) {
 		t.Fatalf("QuoteCmdArg = %s", got)
 	}
 	m := pty.NewMockSession(0, 0)
-	defer m.Close()
+	defer func() {
+		if err := m.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if m.Cols != 80 || m.Rows != 24 {
 		t.Fatalf("expected 80x24 clamp, got %dx%d", m.Cols, m.Rows)
 	}

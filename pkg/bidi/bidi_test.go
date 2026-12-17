@@ -6,6 +6,40 @@ import (
 	"testing"
 )
 
+func TestControlStringBound(t *testing.T) {
+	var out bytes.Buffer
+	w := NewFilterWriter(&out)
+	input := append([]byte("\x1b]0;"), bytes.Repeat([]byte("فارسی"), 10000)...)
+	if _, err := w.Write(input); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.buf) >= controlChunk || w.state != controlString {
+		t.Fatalf("buffered %d bytes, state %d", len(w.buf), w.state)
+	}
+	if err := w.Flush(); err != nil || !bytes.Equal(input, out.Bytes()) {
+		t.Fatalf("unterminated OSC changed, err=%v", err)
+	}
+}
+
+func FuzzInterruptedCSI(f *testing.F) {
+	f.Add(uint16(0), uint16(5))
+	f.Add(uint16(controlChunk-9), uint16(controlChunk))
+	f.Fuzz(func(t *testing.T, size, split uint16) {
+		input := []byte("\x1b[31\x1b]0;" + string(bytes.Repeat([]byte{'x'}, int(size))) + "שלום\x1b\\")
+		var out bytes.Buffer
+		w := NewFilterWriter(&out)
+		i := int(split) % len(input)
+		for _, p := range [][]byte{input[:i], input[i:]} {
+			if _, err := w.Write(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !bytes.Equal(input, out.Bytes()) {
+			t.Fatal("interrupted CSI exposed OSC payload to reordering")
+		}
+	})
+}
+
 func TestReorderAndFilterWriter(t *testing.T) {
 	if got := Reorder("hello", DirAuto); got != "hello" {
 		t.Fatalf("expected hello, got %q", got)

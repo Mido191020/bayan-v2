@@ -6,9 +6,9 @@ import "io"
 type Config struct {
 	Command string
 	Args    []string
+	Env     []string
 	Cols    uint16
 	Rows    uint16
-	Env     []string
 }
 
 // Session abstracts a pseudo-terminal session (ConPTY on Windows, /dev/ptmx on Unix, or mock).

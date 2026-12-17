@@ -56,6 +56,12 @@ func renderLine(line string, cols, flags uint32) string {
 				})
 			}
 			for cluster := range width.Clusters(string(runes)) {
+				if cluster.Text == "\t" && cols != 0 {
+					spaces := min(8-cells%8, int64(cols)-cells)
+					out.WriteString("        "[:spaces])
+					cells += spaces
+					continue
+				}
 				cells += int64(cluster.Width)
 				if cols != 0 && cells > int64(cols) {
 					clipped = true
@@ -68,13 +74,26 @@ func renderLine(line string, cols, flags uint32) string {
 			break
 		}
 		n := escapeLength(rest)
-		if flags&preserve != 0 {
+		if flags&preserve != 0 && (flags&sanitize == 0 || !unsafeQuery(rest[:n])) {
 			out.WriteByte(0x1b)
 			out.WriteString(rest[:n])
 		}
 		line = rest[n:]
 	}
 	return out.String()
+}
+
+func unsafeQuery(seq string) bool {
+	if strings.HasPrefix(seq, "[") && strings.HasSuffix(seq, "t") {
+		op, _, _ := strings.Cut(seq[1:len(seq)-1], ";")
+		return strings.TrimLeft(op, "0") == "21"
+	}
+	if strings.HasPrefix(seq, "]") {
+		op, body, _ := strings.Cut(seq[1:], ";")
+		body = strings.TrimSuffix(strings.TrimSuffix(body, "\a"), "\x1b\\")
+		return strings.TrimLeft(op, "0") == "52" && (body == "?" || strings.HasSuffix(body, ";?"))
+	}
+	return false
 }
 
 // Length after ESC, including the CSI final byte or OSC terminator.
@@ -85,6 +104,9 @@ func escapeLength(s string) int {
 	switch s[0] {
 	case '[':
 		for i := 1; i < len(s); i++ {
+			if s[i] == 0x1b {
+				return i
+			}
 			if s[i] >= 0x40 && s[i] <= 0x7e {
 				return i + 1
 			}
@@ -94,11 +116,17 @@ func escapeLength(s string) int {
 			if s[i] == 7 {
 				return i + 1
 			}
-			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-				return i + 2
+			if s[i] == 0x1b {
+				if i+1 < len(s) && s[i+1] == '\\' {
+					return i + 2
+				}
+				return i
 			}
 		}
 	default:
+		if s[0] >= 0x30 && s[0] <= 0x7e {
+			return 1
+		}
 		return 0
 	}
 	return len(s)

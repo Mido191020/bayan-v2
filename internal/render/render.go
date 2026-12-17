@@ -31,22 +31,22 @@ var bufPool = sync.Pool{
 
 // Renderer renders a Grid into ANSI/UTF-8 bytes using pooled *[]byte buffers.
 type Renderer struct {
-	A11yMode       bool
-	ExplicitBypass bool
-	Dir            bidi.ParagraphDir
-	isolator       isolate.Isolator
-	bidiScr        bidi.Scratch
-	shapeScr       shaper.Scratch
+	syncTimer      *time.Timer
+	OnSyncEnd      func()
 	rowBuf         []rune
 	columns        []int
 	ctrlBuf        []rune
 	sanBuf         []rune
 	unshapeBuf     []rune
 	visBuf         []rune
+	shapeScr       shaper.Scratch
+	bidiScr        bidi.Scratch
+	isolator       isolate.Isolator
 	syncMu         sync.Mutex
+	A11yMode       bool
+	ExplicitBypass bool
+	Dir            bidi.ParagraphDir
 	syncActive     bool
-	syncTimer      *time.Timer
-	OnSyncEnd      func()
 }
 
 // SetDir sets the paragraph direction from "ltr", "rtl", or "auto".

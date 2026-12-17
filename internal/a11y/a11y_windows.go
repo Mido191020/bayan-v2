@@ -22,7 +22,7 @@ func detectScreenReaderOS() bool {
 	r1, _, _ := procSystemParametersInfo.Call(
 		uintptr(spiGetScreenReader),
 		0,
-		uintptr(unsafe.Pointer(&sr)),
+		uintptr(unsafe.Pointer(&sr)), // #nosec G103 -- SPI_GETSCREENREADER writes one DWORD synchronously.
 		0,
 	)
 	if r1 != 0 && sr != 0 {
@@ -34,7 +34,7 @@ func detectScreenReaderOS() bool {
 	if err != nil {
 		return false
 	}
-	defer windows.CloseHandle(snap)
+	defer func() { _ = windows.CloseHandle(snap) }()
 
 	var pe windows.ProcessEntry32
 	pe.Size = uint32(unsafe.Sizeof(pe))

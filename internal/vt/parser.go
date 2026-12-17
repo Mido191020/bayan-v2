@@ -36,31 +36,31 @@ const (
 // UTF-8 is decoded BEFORE C1 dispatch so 0xD8 0x9C (U+061C) never triggers ST.
 type Parser struct {
 	Grid         *grid.Grid
-	entry        []byte
 	beforeAlt    func([]byte)
-	state        uint8
-	utf8Buf      [4]byte
-	utf8Len      uint8
-	utf8Need     uint8
+	curStyle     unique.Handle[grid.Style]
+	curLink      unique.Handle[grid.Hyperlink]
+	SCPDir       string // ECMA-48 SCP (CSI 0/1/2 SP k): "", "auto", "ltr", "rtl"
+	entry        []byte
+	oscBuf       []byte
 	params       [MaxCSIParams]int
 	paramCount   int
 	curParam     int
-	hasParam     bool
-	privateMode  bool
-	interm       byte
-	declrmm      bool
-	oscBuf       []byte
-	SyncMode     bool   // DEC 2026 synchronized output
-	ExplicitBidi bool   // ECMA-48 SM/RM 8: true = CSI 8 l (Explicit Mode), false = CSI 8 h (Implicit Mode)
-	SCPDir       string // ECMA-48 SCP (CSI 0/1/2 SP k): "", "auto", "ltr", "rtl"
-	G0Box        bool   // G0 DEC Special Graphics
-	curStyle     unique.Handle[grid.Style]
-	curLink      unique.Handle[grid.Hyperlink]
-	lastRune     rune
 	ScrollTop    int
 	ScrollBottom int
 	MarginLeft   int
 	MarginRight  int
+	lastRune     rune
+	state        uint8
+	utf8Buf      [4]byte
+	utf8Len      uint8
+	utf8Need     uint8
+	hasParam     bool
+	privateMode  bool
+	interm       byte
+	declrmm      bool
+	SyncMode     bool // DEC 2026 synchronized output
+	ExplicitBidi bool // ECMA-48 SM/RM 8: true = CSI 8 l (Explicit Mode), false = CSI 8 h (Implicit Mode)
+	G0Box        bool // G0 DEC Special Graphics
 }
 
 // NewParser creates a Parser attached to g.
@@ -265,9 +265,10 @@ func (p *Parser) feedByte(b byte) {
 		}
 
 	case stateCharsetG0:
-		if b == '0' {
+		switch b {
+		case '0':
 			p.G0Box = true
-		} else if b == 'B' {
+		case 'B':
 			p.G0Box = false
 		}
 		p.state = stateGround
@@ -386,7 +387,11 @@ func (p *Parser) handleRune(r rune) {
 		return
 	}
 	p.lastRune = r
-	w := uint8(width.RuneWidth(r))
+	cells := width.RuneWidth(r)
+	if cells < 0 || cells > 2 {
+		return
+	}
+	w := uint8(cells)
 	p.Grid.PutRune(r, w, p.curStyle, p.curLink)
 }
 
@@ -631,10 +636,10 @@ func (p *Parser) dispatchSGR() {
 		case code >= 23 && code <= 29:
 			st.Attrs &^= 1 << uint(code-21)
 		case code >= 30 && code <= 37:
-			st.FG = uint32(0x01000000 | (code - 30))
+			st.FG = 0x01000000 | uint32((code-30)&0xff)
 		case code == 38:
 			if i+2 < p.paramCount && p.params[i+1] == 5 {
-				st.FG = uint32(0x02000000 | (p.params[i+2] & 0xFF))
+				st.FG = 0x02000000 | uint32((p.params[i+2]&0xFF)&0xff)
 				i += 2
 			} else if i+4 < p.paramCount && p.params[i+1] == 2 {
 				r := uint32(p.params[i+2] & 0xFF)
@@ -646,10 +651,10 @@ func (p *Parser) dispatchSGR() {
 		case code == 39:
 			st.FG = 0
 		case code >= 40 && code <= 47:
-			st.BG = uint32(0x01000000 | (code - 40))
+			st.BG = 0x01000000 | uint32((code-40)&0xff)
 		case code == 48:
 			if i+2 < p.paramCount && p.params[i+1] == 5 {
-				st.BG = uint32(0x02000000 | (p.params[i+2] & 0xFF))
+				st.BG = 0x02000000 | uint32((p.params[i+2]&0xFF)&0xff)
 				i += 2
 			} else if i+4 < p.paramCount && p.params[i+1] == 2 {
 				r := uint32(p.params[i+2] & 0xFF)
@@ -661,9 +666,9 @@ func (p *Parser) dispatchSGR() {
 		case code == 49:
 			st.BG = 0
 		case code >= 90 && code <= 97:
-			st.FG = uint32(0x01000000 | (code - 90 + 8))
+			st.FG = 0x01000000 | uint32((code-90+8)&0xff)
 		case code >= 100 && code <= 107:
-			st.BG = uint32(0x01000000 | (code - 100 + 8))
+			st.BG = 0x01000000 | uint32((code-100+8)&0xff)
 		}
 	}
 	p.curStyle = unique.Make(st)

@@ -46,8 +46,8 @@ func TestMixedScreens(t *testing.T) {
 }
 
 type waitingSession struct {
-	chunkedMockSession
 	release chan struct{}
+	chunkedMockSession
 }
 
 func (s *waitingSession) Read(p []byte) (int, error) {
@@ -73,7 +73,7 @@ func (f sinkFunc) Write(p []byte) (int, error) { return f(p) }
 func TestSyncFlush(t *testing.T) {
 	runtimeEnv(t)
 	for _, idle := range []bool{false, true} {
-		s := &waitingSession{chunkedMockSession{chunks: [][]byte{[]byte("\x1b[?2026hTEXT")}}, make(chan struct{})}
+		s := &waitingSession{chunkedMockSession: chunkedMockSession{chunks: [][]byte{[]byte("\x1b[?2026hTEXT")}}, release: make(chan struct{})}
 		if !idle {
 			close(s.release)
 		}
@@ -98,7 +98,7 @@ func TestSinkFailure(t *testing.T) {
 	runtimeEnv(t)
 	for _, input := range []string{"TEXT", "\x1b[?1049hALT"} {
 		for _, want := range []error{io.ErrClosedPipe, io.ErrShortWrite} {
-			s := &waitingSession{chunkedMockSession{chunks: [][]byte{[]byte(input)}}, make(chan struct{})}
+			s := &waitingSession{chunkedMockSession: chunkedMockSession{chunks: [][]byte{[]byte(input)}}, release: make(chan struct{})}
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			code, err := New().Run(ctx, RunConfig{Session: s, Stdout: sinkFunc(func([]byte) (int, error) {
 				if want == io.ErrShortWrite {
@@ -117,8 +117,16 @@ func TestSinkFailure(t *testing.T) {
 func TestStalledSink(t *testing.T) {
 	runtimeEnv(t)
 	r, w := io.Pipe()
-	defer r.Close()
-	defer w.Close()
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	_, err := New().Run(ctx, RunConfig{Session: &chunkedMockSession{chunks: [][]byte{[]byte("TEXT")}}, Stdout: w})

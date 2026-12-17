@@ -17,12 +17,16 @@ func readInputFile(ctx context.Context, f *os.File, p []byte) (int, error) {
 	stopped := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(stopped)
+		const retry = 10 * time.Millisecond
+		timer := time.NewTimer(retry)
+		defer timer.Stop() // Go 1.26 guarantees no stale ticks after Stop.
 		for {
 			_ = windows.CancelIoEx(handle, nil)
 			select {
 			case <-done:
 				return
-			case <-time.After(10 * time.Millisecond):
+			case <-timer.C:
+				timer.Reset(retry)
 			}
 		}
 	})

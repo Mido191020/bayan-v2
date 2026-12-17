@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"sync"
@@ -27,11 +28,6 @@ type RuntimeConfig struct {
 
 // RunConfig configures a single Engine.Run invocation.
 type RunConfig struct {
-	Args    []string
-	Cols    int
-	Rows    int
-	A11y    bool
-	Dir     string
 	Session pty.Session
 	// Files stay open. Reusable blocking sources implement ReadContext.
 	// Other ReadClosers transfer ownership and must unblock on Close.
@@ -40,6 +36,11 @@ type RunConfig struct {
 	// Blocking sinks should implement WriteContext(context.Context, []byte)
 	// (int, error). Cancellation also interrupts an io.PipeWriter.
 	Stdout io.Writer
+	Dir    string
+	Args   []string
+	Cols   int
+	Rows   int
+	A11y   bool
 }
 
 // Engine is the Strangler Fig contract decoupling CLI from the text engine.
@@ -65,7 +66,7 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 		if len(cfg.Args) == 0 {
 			return 0, nil
 		}
-		c := exec.CommandContext(ctx, cfg.Args[0], cfg.Args[1:]...)
+		c := exec.CommandContext(ctx, cfg.Args[0], cfg.Args[1:]...) // #nosec G204 -- bypass executes the caller-selected command directly, without a shell.
 		c.Stdin = cfg.Stdin
 		c.Stdout = cfg.Stdout
 		c.Stderr = os.Stderr
@@ -77,6 +78,9 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 			return 1, err
 		}
 		return 0, nil
+	}
+	if cfg.Cols < 0 || cfg.Cols > math.MaxUint16 || cfg.Rows < 0 || cfg.Rows > math.MaxUint16 {
+		return 1, errors.New("invalid terminal dimensions")
 	}
 	cols, rows := pty.ClampSize(uint16(cfg.Cols), uint16(cfg.Rows))
 	a11yState := a11y.Detect()
@@ -297,9 +301,9 @@ func renderOutput(ctx context.Context, cfg RunConfig, parser *vt.Parser, rnd *re
 
 // DoctorReport is the JSON output of `bayan doctor --json`.
 type DoctorReport struct {
+	AllowedEnv map[string]string `json:"allowed_env"`
 	Version    string            `json:"version"`
 	FontFace   string            `json:"font_face"`
-	AllowedEnv map[string]string `json:"allowed_env"`
 }
 
 var doctorAllowlist = []string{

@@ -177,14 +177,14 @@ func Shape(logical []rune, s *Scratch) []ShapedGlyph {
 		jt := ucd.LookupJoin(r)
 
 		var f Form
-		switch {
-		case jt == ucd.JoinR:
+		switch jt {
+		case ucd.JoinR:
 			if prevJoins {
 				f = FormFinal
 			} else {
 				f = FormIsolated
 			}
-		case jt == ucd.JoinD:
+		case ucd.JoinD:
 			switch {
 			case prevJoins && nextJoins:
 				f = FormMedial

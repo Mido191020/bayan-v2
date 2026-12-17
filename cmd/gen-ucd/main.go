@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"go/format"
@@ -15,13 +14,13 @@ import (
 )
 
 type bidiRange struct {
-	start, end uint32
 	class      string
+	start, end uint32
 }
 
 type joinEntry struct {
-	r     uint32
 	jtype string
+	r     uint32
 }
 
 type mirrorEntry struct {
@@ -29,8 +28,8 @@ type mirrorEntry struct {
 }
 
 type bracketEntry struct {
-	r, paired uint32
 	btype     string
+	r, paired uint32
 }
 
 type runeRange struct {
@@ -61,7 +60,7 @@ func main() {
 		if jt == "" {
 			jt = "U"
 		}
-		buf.WriteString(fmt.Sprintf("\t0x%02X: (uint8(Join%s) << 5) | uint8(Bidi%s),\n", i, jt, bc))
+		_, _ = fmt.Fprintf(&buf, "\t0x%02X: (uint8(Join%s) << 5) | uint8(Bidi%s),\n", i, jt, bc)
 	}
 	buf.WriteString("}\n\n")
 
@@ -87,7 +86,7 @@ func main() {
 	buf.WriteString("type ucdBidiRange struct {\n\tstart, end uint32\n\tclass      BidiClass\n}\n\n")
 	buf.WriteString("var bidiRanges = []ucdBidiRange{\n")
 	for _, rg := range ranges {
-		buf.WriteString(fmt.Sprintf("\t{0x%X, 0x%X, Bidi%s},\n", rg.start, rg.end, rg.class))
+		_, _ = fmt.Fprintf(&buf, "\t{0x%X, 0x%X, Bidi%s},\n", rg.start, rg.end, rg.class)
 	}
 	buf.WriteString("}\n\n")
 
@@ -103,7 +102,7 @@ func main() {
 	buf.WriteString("type ucdJoinEntry struct {\n\tr     uint32\n\tjtype JoinType\n}\n\n")
 	buf.WriteString("var joinExtra = []ucdJoinEntry{\n")
 	for _, je := range jEntries {
-		buf.WriteString(fmt.Sprintf("\t{0x%X, Join%s},\n", je.r, je.jtype))
+		_, _ = fmt.Fprintf(&buf, "\t{0x%X, Join%s},\n", je.r, je.jtype)
 	}
 	buf.WriteString("}\n\n")
 
@@ -112,7 +111,7 @@ func main() {
 	buf.WriteString("type ucdMirrorEntry struct {\n\tr, m uint32\n}\n\n")
 	buf.WriteString("var mirrorTable = []ucdMirrorEntry{\n")
 	for _, me := range mirrors {
-		buf.WriteString(fmt.Sprintf("\t{0x%X, 0x%X},\n", me.r, me.m))
+		_, _ = fmt.Fprintf(&buf, "\t{0x%X, 0x%X},\n", me.r, me.m)
 	}
 	buf.WriteString("}\n\n")
 
@@ -125,7 +124,7 @@ func main() {
 		if be.btype == "c" {
 			bt = "BracketClose"
 		}
-		buf.WriteString(fmt.Sprintf("\t{0x%X, 0x%X, %s},\n", be.r, be.paired, bt))
+		_, _ = fmt.Fprintf(&buf, "\t{0x%X, 0x%X, %s},\n", be.r, be.paired, bt)
 	}
 	buf.WriteString("}\n\n")
 
@@ -133,7 +132,7 @@ func main() {
 	buf.WriteString("type ucdRuneRange struct {\n\tstart, end uint32\n}\n\n")
 	buf.WriteString("var zeroWidthRanges = []ucdRuneRange{\n")
 	for _, rr := range mnRanges {
-		buf.WriteString(fmt.Sprintf("\t{0x%X, 0x%X},\n", rr.start, rr.end))
+		_, _ = fmt.Fprintf(&buf, "\t{0x%X, 0x%X},\n", rr.start, rr.end)
 	}
 	buf.WriteString("}\n")
 
@@ -143,7 +142,7 @@ func main() {
 		os.Exit(1)
 	}
 	outPath := findOutPath()
-	if err := os.WriteFile(outPath, formatted, 0o644); err != nil {
+	if err := os.WriteFile(outPath, formatted, 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "write %s: %v\n", outPath, err)
 		os.Exit(1)
 	}
@@ -172,21 +171,23 @@ func findOutPath() string {
 	return filepath.Join("..", "..", "internal", "ucd", "tables_gen.go")
 }
 
-func parseUnicodeData(path string) (map[uint32]string, []runeRange) {
-	f, err := os.Open(path)
+func ucdText(path string) string {
+	b, err := os.ReadFile(path) // #nosec G304 -- paths are fixed UCD filenames under the generator data directory.
 	if err != nil {
 		panic(err)
 	}
-	defer f.Close()
+	return string(b)
+}
+
+func parseUnicodeData(path string) (map[uint32]string, []runeRange) {
 
 	bidiMap := make(map[uint32]string, 150000)
 	var zw []uint32
 	var rangeStart uint32
 	var inRange bool
 
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
+	for raw := range strings.Lines(ucdText(path)) {
+		line := strings.TrimRight(raw, "\r\n")
 		if line == "" {
 			continue
 		}
@@ -241,16 +242,10 @@ func parseUnicodeData(path string) (map[uint32]string, []runeRange) {
 }
 
 func parseArabicShaping(path string) map[uint32]string {
-	f, err := os.Open(path)
-	if err != nil {
-		panic(err)
-	}
-	defer f.Close()
 
 	m := make(map[uint32]string, 512)
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for raw := range strings.Lines(ucdText(path)) {
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -269,16 +264,10 @@ func parseArabicShaping(path string) map[uint32]string {
 }
 
 func parseMirroring(path string) []mirrorEntry {
-	f, err := os.Open(path)
-	if err != nil {
-		panic(err)
-	}
-	defer f.Close()
 
 	var out []mirrorEntry
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for raw := range strings.Lines(ucdText(path)) {
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -299,16 +288,10 @@ func parseMirroring(path string) []mirrorEntry {
 }
 
 func parseBrackets(path string) []bracketEntry {
-	f, err := os.Open(path)
-	if err != nil {
-		panic(err)
-	}
-	defer f.Close()
 
 	var out []bracketEntry
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for raw := range strings.Lines(ucdText(path)) {
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

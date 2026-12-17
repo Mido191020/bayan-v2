@@ -57,7 +57,11 @@ func TestConPTYSlowStdoutRetainsTrailer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sess.Close()
+	defer func() {
+		if err := sess.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	var out slowFirstFrame
 	code, err := New().Run(ctx, RunConfig{
 		Session: &narrowReads{Session: sess}, Stdout: &out, Cols: 80, Rows: 24,

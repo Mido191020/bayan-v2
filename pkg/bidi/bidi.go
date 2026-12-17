@@ -30,6 +30,8 @@ func Reorder(text string, dir ParagraphDir) string {
 
 type tokenState uint8
 
+const controlChunk = 4096
+
 const (
 	textRun tokenState = iota
 	escape
@@ -44,12 +46,12 @@ const (
 // visual output cannot be mapped back to a logical input prefix.
 type FilterWriter struct {
 	w       io.Writer
+	err     error
+	buf     []byte
 	scratch ibidi.Scratch
 	dir     ParagraphDir
-	buf     []byte
 	state   tokenState
 	osc     bool
-	err     error
 }
 
 // NewFilterWriter wraps w. Call Flush after the last write, including when
@@ -103,7 +105,9 @@ func (f *FilterWriter) Write(p []byte) (int, error) {
 				}
 			}
 		case intermediate, csi:
-			if b == 0x18 || b == 0x1a || (b >= 0x40 && b <= 0x7e) || (f.state == intermediate && b >= 0x30) {
+			if b == 0x1b {
+				f.state = escape
+			} else if b == 0x18 || b == 0x1a || (b >= 0x40 && b <= 0x7e) || (f.state == intermediate && b >= 0x30) {
 				f.emit(f.buf)
 			}
 		case controlString, stringEscape:
@@ -116,6 +120,12 @@ func (f *FilterWriter) Write(p []byte) (int, error) {
 				f.state = controlString
 			}
 		}
+		// Stream long controls verbatim, retaining parser state across chunks.
+		if f.state != textRun && len(f.buf) >= controlChunk {
+			state := f.state
+			f.emit(f.buf)
+			f.state = state
+		}
 		if f.err != nil {
 			return i + 1, f.err
 		}
@@ -126,7 +136,11 @@ func (f *FilterWriter) Write(p []byte) (int, error) {
 // Flush ends the current run. Incomplete VT sequences pass through verbatim.
 // Invalid UTF-8 in text becomes U+FFFD, as in a Go string-to-rune conversion.
 func (f *FilterWriter) Flush() error {
-	if len(f.buf) == 0 || f.err != nil {
+	if len(f.buf) == 0 {
+		f.state = textRun
+		return f.err
+	}
+	if f.err != nil {
 		return f.err
 	}
 	if f.state != textRun || (f.dir != DirRTL && ibidi.IsASCIIBytes(f.buf)) {

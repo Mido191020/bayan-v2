@@ -4,6 +4,7 @@ package engine
 
 import (
 	"context"
+	"math"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -11,7 +12,11 @@ import (
 
 // Poll the borrowed terminal or pipe without changing its blocking mode.
 func readInputFile(ctx context.Context, f *os.File, p []byte) (int, error) {
-	fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
+	fd := f.Fd()
+	if fd > math.MaxInt32 {
+		return 0, unix.EBADF
+	}
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	for ctx.Err() == nil {
 		n, err := unix.Poll(fds, 25)
 		if err == unix.EINTR {

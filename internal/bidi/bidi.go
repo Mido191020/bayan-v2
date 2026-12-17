@@ -53,12 +53,11 @@ type Scratch struct {
 	order     []int
 	visual    []rune
 	runIdx    []int
-
-	stack    [MaxDepth + 2]statusEntry
-	bStack   [MaxBracketDepth]bracketStackEntry
-	bPairs   []bracketPair
-	isoMatch []int
-	isoStack []int
+	bPairs    []bracketPair
+	isoMatch  []int
+	isoStack  []int
+	stack     [MaxDepth + 2]statusEntry
+	bStack    [MaxBracketDepth]bracketStackEntry
 }
 
 // VisualOrder returns the visual-to-logical index mapping from the most recent reorder call.
@@ -87,7 +86,7 @@ func IsASCIIBytes(b []byte) bool {
 // IsASCIIRunes returns true if all runes in r are < 0x80.
 func IsASCIIRunes(r []rune) bool {
 	for _, ch := range r {
-		if uint32(ch) >= 0x80 {
+		if ch < 0 || ch >= 0x80 {
 			return false
 		}
 	}
@@ -218,9 +217,10 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 			}
 			if newLevel <= MaxDepth && overflowIsolate == 0 && overflowEmbedding == 0 {
 				ov := overrideNone
-				if c == ucd.BidiRLO {
+				switch c {
+				case ucd.BidiRLO:
 					ov = overrideR
-				} else if c == ucd.BidiLRO {
+				case ucd.BidiLRO:
 					ov = overrideL
 				}
 				sp++
@@ -229,9 +229,10 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 				overflowEmbedding++
 			}
 		case ucd.BidiRLI, ucd.BidiLRI, ucd.BidiFSI:
-			if cur.override == overrideL {
+			switch cur.override {
+			case overrideL:
 				classes[i] = ucd.BidiL
-			} else if cur.override == overrideR {
+			case overrideR:
 				classes[i] = ucd.BidiR
 			}
 			scr.levels[i] = cur.level
@@ -271,9 +272,10 @@ func reorderWithClasses(runes []rune, classes []ucd.BidiClass, dir ParagraphDir,
 			}
 			cur = scr.stack[sp]
 			scr.levels[i] = cur.level
-			if cur.override == overrideL {
+			switch cur.override {
+			case overrideL:
 				classes[i] = ucd.BidiL
-			} else if cur.override == overrideR {
+			case overrideR:
 				classes[i] = ucd.BidiR
 			}
 		case ucd.BidiPDF:
@@ -455,9 +457,10 @@ func resolveRuns(runes []rune, classes, origClass []ucd.BidiClass, levels []uint
 		lv := levels[p]
 		c := classes[p]
 		if lv%2 == 0 {
-			if c == ucd.BidiR {
+			switch c {
+			case ucd.BidiR:
 				scr.levels[p] = lv + 1
-			} else if c == ucd.BidiAN || c == ucd.BidiEN {
+			case ucd.BidiAN, ucd.BidiEN:
 				scr.levels[p] = lv + 2
 			}
 		} else {

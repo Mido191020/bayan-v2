@@ -47,7 +47,11 @@ func TestConPTYStartAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start failed: %v", err)
 	}
-	defer sess.Close()
+	defer func() {
+		if err := sess.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	if err := sess.Resize(100, 30); err != nil {
 		t.Fatalf("Resize failed: %v", err)

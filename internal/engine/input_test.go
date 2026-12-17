@@ -34,9 +34,9 @@ func (s *sharedInput) ReadContext(ctx context.Context, p []byte) (int, error) {
 }
 
 type inputSession struct {
-	chunkedMockSession
 	wait    func()
 	written chan string
+	chunkedMockSession
 }
 
 func (s *inputSession) Wait() (int, error)          { s.wait(); return 0, nil }
@@ -86,8 +86,18 @@ func TestPumpInputFileReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	defer func() {
+		if w != nil {
+			if err := w.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); pumpInput(ctx, r, io.Discard) }()
@@ -101,7 +111,10 @@ func TestPumpInputFileReuse(t *testing.T) {
 	if _, err := io.WriteString(w, "next"); err != nil {
 		t.Fatal(err)
 	}
-	w.Close()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w = nil
 	var out bytes.Buffer
 	pumpInput(t.Context(), r, &out)
 	if out.String() != "next" {
@@ -123,7 +136,11 @@ func TestPumpInputStopsOnWriteError(t *testing.T) {
 
 func TestPumpInputClosesOwnedPipe(t *testing.T) {
 	r, w := io.Pipe()
-	defer w.Close()
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})

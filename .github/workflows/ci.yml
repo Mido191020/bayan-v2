@@ -1,8 +1,11 @@
 name: Bayan v2 CI
 
 on:
+  schedule:
+    - cron: "17 3 * * 1"
   push:
     branches:
+      - main
       - "feat/**"
       - "fix/**"
   pull_request:
@@ -129,7 +132,7 @@ jobs:
           node cmd/bayan-wasm/smoke.mjs bayan.wasm
 
   scorecard:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/feat/'))
+    if: github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       security-events: write
