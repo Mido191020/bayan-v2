@@ -254,7 +254,7 @@ type ansiState struct {
 // Avoid indexing the full screen when no anonymous link needs rendering.
 func hasDirtySpan(g *grid.Grid) bool {
 	for y := 0; y < g.Rows; y++ {
-		if !g.IsDirty(y) {
+		if !g.IsDirty(y) && !g.IsDirty(g.ParagraphStart(y)) {
 			continue
 		}
 		for _, cell := range g.Cells[y*g.Cols : (y+1)*g.Cols] {

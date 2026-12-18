@@ -138,3 +138,30 @@ func TestBackgroundResetBeforeEmptyRowErase(t *testing.T) {
 		t.Fatalf("background not reset before erase: %q", out)
 	}
 }
+
+func TestOSC8DirtyHeadReservesCleanClientID(t *testing.T) {
+	const uri = "https://example.com"
+	const closeLink = "\x1b]8;;\x1b\\"
+	g := grid.New(4, 3)
+	p := vt.NewParser(g)
+	var r render.Renderer
+	// The linked prefix of אAB is contiguous in LTR but splits in RTL (ABא).
+	p.Feed([]byte("abcd\x1b]8;;" + uri + "\aאA" + closeLink + "B\r\n\x1b]8;id=b1;" + uri + "\aX" + closeLink))
+	initial := string(r.RenderANSI(g, nil))
+	if g.ParagraphStart(1) != 0 || !strings.Contains(initial, "\x1b]8;;"+uri+"\x1b\\אA") || !strings.Contains(initial, "\x1b]8;id=b1;"+uri+"\x1b\\X") {
+		t.Fatalf("unexpected initial links: %q", initial)
+	}
+	p.Feed([]byte("\x1b[1;1Hأبجد"))
+	if !g.IsDirty(0) || g.IsDirty(1) || g.IsDirty(2) {
+		t.Fatal("only the paragraph head should be dirty")
+	}
+	out := string(r.RenderANSI(g, nil))
+	parts := strings.Split(out, "\x1b]8;id=")
+	if len(parts) != 3 {
+		t.Fatalf("expected two fragments: %q", out)
+	}
+	id, _, _ := strings.Cut(parts[1], ";")
+	if id == "" || id == "b1" || strings.Count(out, "\x1b]8;id="+id+";"+uri+"\x1b\\") != 2 {
+		t.Fatalf("expected a shared ID distinct from b1: %q", out)
+	}
+}
