@@ -1,6 +1,12 @@
 name: Bayan v2 Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (for example, v0.2.0)"
+        required: false
+        type: string
   push:
     branches:
       - main
@@ -28,7 +34,8 @@ jobs:
           release-type: go
 
   release-artifacts:
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release-please]
+    if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || needs.release-please.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -38,6 +45,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ needs.release-please.outputs.tag_name || inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Setup Go 1.26
