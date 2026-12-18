@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0](https://github.com/Mido191020/bayan-v2/compare/v0.1.1...v0.2.0) (2026-12-18)
+
+
+### Features
+
+* bound wrapped BiDi work and preserve terminal direction and OSC 8 state ([#13](https://github.com/Mido191020/bayan-v2/issues/13)) ([051ff70](https://github.com/Mido191020/bayan-v2/commit/051ff70293779fdf1cd8344df1b794b44a87421e))
+
+
+### Bug Fixes
+
+* **core:** prevent tab nil-handle panic (C1), restore terminal on exit (H1), enforce UAX [#9](https://github.com/Mido191020/bayan-v2/issues/9) conformance (H3, D2) ([672c3c1](https://github.com/Mido191020/bayan-v2/commit/672c3c1d63864523366d67208a607c8793ad8b1d))
+* **engine:** split alt-screen transitions (H4), flush sync mode on EOF (H5), surface write errors (H6), unify ConPTY drain & stdin cancel (H7, M3) ([9282388](https://github.com/Mido191020/bayan-v2/commit/928238826fc208c9f52cf880c95bac6c782eac0c))
+* **text:** attach zero-width marks (H9), preserve wide-char links (M1), buffer split UTF-8 (H8), linearize W5 (M9), preserve lam-alef marks (M10) ([01bdd02](https://github.com/Mido191020/bayan-v2/commit/01bdd02493ba037e5c89fbe76f70dac4a59ead15))
+
 ## [0.1.1](https://github.com/Mido191020/bayan-v2/compare/v0.1.0...v0.1.1) (2026-12-16)
 
 
