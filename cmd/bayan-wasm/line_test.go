@@ -36,3 +36,47 @@ func TestIsolatesAcrossRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeEscapes(t *testing.T) {
+	for name, seq := range map[string]string{
+		"query":     "\x1b]52;c;?\a",
+		"window":    "\x1b[21t",
+		"enquiry":   "\x05",
+		"rawST":     "\x1b]52;c;?\x9c",
+		"rawCSI":    "\x9b21t",
+		"rawOSC":    "\x9d52;c;?\x9c",
+		"malformed": "\x1b]52;c;?bad\a",
+		"oversized": "\x1b]52;c;" + strings.Repeat("x", 2<<20) + "\a",
+		"remote":    "\x1b]8;;file://attacker/share\a",
+		"unc":       "\x1b]8;;file:////host/share\a",
+		"space":     "\x1b]8;;https://a b\a",
+		"backslash": "\x1b]8;;https://a\\b\a",
+		"id":        "\x1b]8;id=a:b;https://a\a",
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, flags := range []uint32{preserve | sanitize, passthrough | sanitize} {
+				if got := renderLine(seq+"hello", 0, flags); got != "hello" {
+					t.Errorf("flags %d: got %.40q", flags, got)
+				}
+			}
+		})
+	}
+	for _, seq := range []string{"\x1b]52;c;?", "\x1b[21", "\x1b]52;c;?\u061cМ\a"} {
+		if got := renderLine(seq, 0, preserve|sanitize); got != "" {
+			t.Errorf("malformed query leaked %q", got)
+		}
+	}
+	const valid = "\x1b]8;id=x;https://example.org\x1b\\МЛН\u061c\x1b]8;;\a"
+	if got := renderLine(valid, 1, passthrough|sanitize); got != valid {
+		t.Errorf("passthrough changed %q", got)
+	}
+	for _, link := range []string{"\x1b]8;id=x;file:///tmp/doc\a", "\x1b]8;;\x1b\\", "\x1b]8;;https://safe.org\a"} {
+		if got := renderLine(link, 0, preserve|sanitize); got != link {
+			t.Errorf("valid link lost %q", got)
+		}
+	}
+	const title = "\x1b]0;М\u061c\x9c"
+	if got := renderLine(title, 0, preserve|sanitize); got != title {
+		t.Errorf("UTF-8 split %q", got)
+	}
+}

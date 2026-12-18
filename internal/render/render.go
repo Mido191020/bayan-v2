@@ -42,8 +42,8 @@ type Renderer struct {
 	visBuf         []rune
 	shapeScr       shaper.Scratch
 	bidiScr        bidi.Scratch
-	isolator       isolate.Isolator
 	syncMu         sync.Mutex
+	syncGen        uint64
 	A11yMode       bool
 	ExplicitBypass bool
 	Dir            bidi.ParagraphDir
@@ -70,12 +70,24 @@ func (r *Renderer) BeginSyncUpdate() {
 	if r.syncTimer != nil {
 		r.syncTimer.Stop()
 	}
-	r.syncTimer = time.AfterFunc(SyncWatchdog, func() {
-		r.EndSyncUpdate()
-		if r.OnSyncEnd != nil {
-			r.OnSyncEnd()
-		}
-	})
+	r.syncGen++
+	gen := r.syncGen
+	r.syncTimer = time.AfterFunc(SyncWatchdog, func() { r.expireSync(gen) })
+}
+
+func (r *Renderer) expireSync(gen uint64) {
+	r.syncMu.Lock()
+	if !r.syncActive || gen != r.syncGen {
+		r.syncMu.Unlock()
+		return
+	}
+	r.syncActive = false
+	r.syncTimer = nil
+	notify := r.OnSyncEnd
+	r.syncMu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
 
 // EndSyncUpdate ends DEC 2026 synchronized output (2026 l or resize).
@@ -195,6 +207,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	}
 	var paragraph paragraphDirection
 	state := r.frameLinks(g)
+	var fence rune
 	if g.CloseLink {
 		dst = appendOSC8(dst, grid.Hyperlink{})
 		g.CloseLink = false
@@ -202,6 +215,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	for y := 0; y < g.Rows; y++ {
 		// Editing the paragraph head can change the base direction of every continuation.
 		if !g.IsDirty(y) && !g.IsDirty(g.ParagraphStart(y)) {
+			fence = r.cleanRowFence(g, y, fence)
 			continue
 		}
 		dst = append(dst, "\x1b["...)
@@ -212,7 +226,8 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			continue
 		}
 		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
-		if r.A11yMode || r.ExplicitBypass || r.isolator.InFence || bidi.IsASCIIRunes(r.sanBuf) {
+		fence = nextFence(fence, r.sanBuf)
+		if r.A11yMode || r.ExplicitBypass || fence != 0 || bidi.IsASCIIRunes(r.sanBuf) {
 			for x, ch := range r.sanBuf {
 				dst = state.appendRune(dst, row, r.columns, x, ch)
 			}
@@ -226,6 +241,20 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	return dst
 }
 
+// Clean delimiters still affect later rows. Prepare only candidates so
+// sanitized prefixes are treated the same way as on dirty rows.
+func (r *Renderer) cleanRowFence(g *grid.Grid, y int, fence rune) rune {
+	for _, cell := range g.Cells[y*g.Cols : (y+1)*g.Cols] {
+		if cell.Rune == '~' || cell.Rune == '`' {
+			if r.prepareRow(g, y) {
+				return nextFence(fence, r.sanBuf)
+			}
+			break
+		}
+	}
+	return fence
+}
+
 func (r *Renderer) prepareRow(g *grid.Grid, y int) bool {
 	if r.columns == nil {
 		r.columns = make([]int, 0, g.Cols)
@@ -237,9 +266,6 @@ func (r *Renderer) prepareRow(g *grid.Grid, y int) bool {
 	r.ctrlBuf = security.SanitizeControlRunes(r.rowBuf, r.ctrlBuf)
 	r.sanBuf = security.SanitizeRunes(r.ctrlBuf, r.sanBuf)
 	r.columns = sanitizedColumns(r.columns, r.rowBuf, r.sanBuf)
-	if isFenceRunes(r.sanBuf) {
-		_ = r.isolator.ProcessLine(string(r.sanBuf))
-	}
 	return true
 }
 
@@ -340,18 +366,32 @@ func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src 
 	return utf8.AppendRune(dst, ch)
 }
 
+func isExpandedAlef(ch rune) bool {
+	return ch == 'آ' || ch == 'أ' || ch == 'إ' || ch == 'ا'
+}
+
 func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState, dir bidi.ParagraphDir) []byte {
 	r.unshapeBuf = shaper.UnshapePresentationForms(r.sanBuf, r.unshapeBuf)
 	// Each lam-alef presentation form expands into two runes from one cell.
 	if extra := len(r.unshapeBuf) - len(r.sanBuf); extra > 0 {
 		r.columns = slices.Grow(r.columns, extra)[:len(r.columns)+extra]
-		for i, j := len(r.columns)-extra-1, len(r.columns)-1; i >= 0; i-- {
-			r.columns[j] = r.columns[i]
-			j--
-			if r.sanBuf[i] >= 0xfef5 && r.sanBuf[i] <= 0xfefc {
-				r.columns[j] = r.columns[i]
-				j--
+		// Shift sources right so we can follow the unshaper's output in place.
+		src := r.columns[extra:]
+		copy(src, r.columns)
+		for i, j := 0, 0; i < len(src); i, j = i+1, j+1 {
+			col := src[i]
+			r.columns[j] = col
+			if r.sanBuf[i] < 0xfef5 || r.sanBuf[i] > 0xfefc {
+				continue
 			}
+			// Transparent marks retain their own cells before the expanded Alef.
+			j++
+			for !isExpandedAlef(r.unshapeBuf[j]) {
+				i++
+				r.columns[j] = src[i]
+				j++
+			}
+			r.columns[j] = col
 		}
 	}
 	var budget bidi.IsolateBudget
@@ -485,16 +525,21 @@ func appendOSC8(dst []byte, lk grid.Hyperlink) []byte {
 	return append(dst, "\x1b\\"...)
 }
 
-func isFenceRunes(r []rune) bool {
+func nextFence(current rune, r []rune) rune {
 	i := 0
 	for i < len(r) && (r[i] == ' ' || r[i] == '\t') {
 		i++
 	}
-	if i+2 >= len(r) {
-		return false
+	if i+2 >= len(r) || (r[i] != '`' && r[i] != '~') || r[i+1] != r[i] || r[i+2] != r[i] {
+		return current
 	}
-	return (r[i] == '`' && r[i+1] == '`' && r[i+2] == '`') ||
-		(r[i] == '~' && r[i+1] == '~' && r[i+2] == '~')
+	if current == r[i] {
+		return 0
+	}
+	if current == 0 {
+		return r[i]
+	}
+	return current
 }
 
 // GetBuf borrows a *[]byte from sync.Pool.
