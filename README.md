@@ -27,7 +27,7 @@ Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto
 go install github.com/Mido191020/bayan-v2/cmd/bayan-v2@latest
 ```
 
-Prebuilt static binaries (Windows, macOS, Linux) with SHA-256 checksums are available on the [Releases](https://github.com/Mido191020/bayan-v2/releases) page.
+`go install github.com/Mido191020/bayan-v2/cmd/bayan-v2@latest` is available now. Prebuilt static binaries (Windows, macOS, Linux) with SHA-256 checksums are published on the [Releases](https://github.com/Mido191020/bayan-v2/releases) page when release artifacts are attached.
 
 ### Run
 
@@ -76,8 +76,8 @@ Windows Terminal's canonical RTL issue ([microsoft/terminal#538](https://github.
 * **Unicode 18.0.0 UAX #9 BiDi Engine (`internal/bidi`, `pkg/bidi`):** Full `P2–P3`, `X1–X10`, `W1–W7`, `N0` paired brackets, `N1–N2`, and `L1–L4` with cluster-atomic reversal, an 8-byte SWAR `< 0x80` pure-ASCII fast path, and verification against conformance vectors in `internal/bidi/testdata/`.
 * **8-Script Perso-Arabic Contextual Shaping (`internal/shaper`, `pkg/shaper`):** Supports Arabic (`ar`), Persian (`fa`), Urdu (`ur`), Central/Sorani Kurdish (`ckb`), Pashto (`ps`), Sindhi (`sd`), Malay Jawi (`ms-Arab`), and Uyghur (`ug`) — preserving combining diacritics (*tashkeel*) on `Lam-Alef` ligatures and compensating `Lam-Alef` width collapse inside Markdown/box-drawing (`│`) tables.
 * **Technical-Span & ANSI Preservation (`internal/vt`, `internal/isolate`, `internal/render`):** Keeps 24-bit RGB SGR colors, `OSC 8` hyperlinks, Markdown fences, file paths, URLs, and Arabic-Indic digits (`U+0660–U+0669`, `U+06F0–U+06F9`) intact without scrambling LTR islands.
-* **Security-First Stream Sanitization (`internal/security`):** Strips `OSC 52 ; c ; ?` clipboard read probes, `ENQ` (`0x05`), `CSI 21 t` window-title queries, invisible `U+E0000–U+E007F` Unicode tag smuggling, and unbalanced Trojan Source (`CVE-2021-42574`) overrides at EOL — even across chunk boundaries and alt-screen passthrough.
-* **Native ConPTY & POSIX PTY Supervision (`internal/conpty`, `internal/pty`, `internal/a11y`):** Win32 ConPTY with Job Object cleanup and concurrent pipe draining; Linux/macOS PTY with `Pdeathsig` and `DEC 2026` synchronized-output watchdog; automatic logical passthrough when screen readers are active.
+* **Security-First Stream Sanitization (`internal/security`):** Unicode tag smuggling (`U+E0000–U+E007F`) and unbalanced Trojan Source (`CVE-2021-42574`) overrides at EOL are sanitized on the normal render path, while `OSC 52 ; c ; ?` clipboard read probes, `ENQ` (`0x05`), and `CSI 21 t` window-title queries are stripped across chunk boundaries, including alt-screen passthrough.
+* **Native ConPTY & POSIX PTY Supervision (`internal/conpty`, `internal/pty`, `internal/a11y`):** Win32 ConPTY with Job Object cleanup and concurrent pipe draining; Linux/macOS PTY with a `DEC 2026` synchronized-output watchdog and Linux-only `Pdeathsig`; automatic logical passthrough when screen readers are active.
 
 ---
 
