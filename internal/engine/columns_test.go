@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,10 +89,20 @@ func FuzzVTToRender(f *testing.F) {
 	f.Add([]byte("\x1b[1;1H\xd8\xb3\xd9\x84\xd8\xa7\xd9\x85"))
 	f.Add([]byte("\x1b]8;;https://example.com\x07link\x1b]8;;\x07"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		g := grid.New(80, 24)
-		p := vt.NewParser(g)
-		p.Feed(bytes.Clone(data))
-		var r render.Renderer
-		r.RenderANSI(g, nil)
+		renderANSI := func(chunkSize int) []byte {
+			g := grid.New(80, 24)
+			p := vt.NewParser(g)
+			for chunk := range slices.Chunk(data, chunkSize) {
+				p.Feed(chunk)
+			}
+			var r render.Renderer
+			return r.RenderANSI(g, nil)
+		}
+
+		single := renderANSI(max(1, len(data)))
+		chunked := renderANSI(1)
+		if !bytes.Equal(single, chunked) {
+			t.Fatalf("chunked RenderANSI differs from single-buffer output: single=%q chunked=%q", single, chunked)
+		}
 	})
 }

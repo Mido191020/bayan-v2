@@ -14,7 +14,19 @@ bench:
 	go test -run=^$$ -bench=. -benchmem -count=10 ./internal/bidi ./internal/shaper ./internal/render
 
 pgo-profile:
-	go test -run=^$$ -bench=. -cpuprofile=cmd/bayan-v2/default.pgo ./internal/bidi ./internal/shaper ./internal/render
+	@set -eu; \
+	tmpdir=$$(mktemp -d ./cmd/bayan-v2/pgo.XXXXXXXX); \
+	trap 'rm -f "$$tmpdir"/*.pprof "$$tmpdir"/*.test "$$tmpdir/default.pgo"; rmdir "$$tmpdir"' EXIT; \
+	for pkg in bidi shaper render; do \
+		case $$pkg in \
+			bidi) set -- -run='^$$' -bench=. ;; \
+			shaper) set -- -run=TestAllocs -count=1000 ;; \
+			render) set -- -run=TestAllocs -count=30 ;; \
+		esac; \
+		go test "$$@" -o "$$tmpdir/$$pkg.test" -cpuprofile="$$tmpdir/$$pkg.pprof" ./internal/$$pkg; \
+	done; \
+	go tool pprof -proto "$$tmpdir"/*.pprof > "$$tmpdir/default.pgo"; \
+	mv "$$tmpdir/default.pgo" cmd/bayan-v2/default.pgo
 
 # Go loads seeds from each package's testdata/fuzz/<FuzzName>/ directory.
 fuzz:
