@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/Mido191020/bayan-v2/compare/v0.2.0...v0.2.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* trigger release artifacts after release-please ([0b021c9](https://github.com/Mido191020/bayan-v2/commit/0b021c9175c38684639018a07163005ce7ad17da))
+
 ## [0.2.0](https://github.com/Mido191020/bayan-v2/compare/v0.1.1...v0.2.0) (2026-12-18)
 
 
