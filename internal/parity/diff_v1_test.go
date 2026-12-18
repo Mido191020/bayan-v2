@@ -15,7 +15,7 @@ func TestDifferentialV1Parity(t *testing.T) {
 		t.Skip("BAYAN_V1_BIN not set; skipping live v1 vs v2 differential parity")
 	}
 
-	raw, err := os.ReadFile("../../testdata/torture_100.json")
+	raw, err := os.ReadFile("testdata/torture_100.json")
 	if err != nil {
 		t.Fatalf("read torture_100.json: %v", err)
 	}

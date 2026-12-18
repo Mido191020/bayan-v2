@@ -1,7 +1,7 @@
 # 05 — v1-to-v2 Migration, Parity Harness & v1 Hardening Delta (Bayan v2)
 
 > **Normative Language:** `MUST`, `MUST NOT`, `SHALL`, `SHOULD`, `MAY` per RFC 2119.
-> **Isolation Rule:** `Mido191020/bayan` (`v1`) `main` MUST NEVER be modified directly. All v1 hardening items are delivered as an isolated patch series in `patches/v1/` (Milestone M1).
+> **Isolation Rule:** `Mido191020/bayan` (`v1`) `main` MUST NEVER be modified directly. The M1 patches are preserved in Git history.
 
 ---
 
@@ -15,15 +15,15 @@ type Engine interface {
 }
 ```
 
-1. **Phase A (M1 — Isolated v1 Hardening Delta):** Export the 7 verified v1 safety patches into `patches/v1/0001..0007-*.patch` so `bayan v0.4.x` stays shippable without touching `bayan` `main`.
+1. **Phase A (M1 — Isolated v1 Hardening Delta):** Keep the seven v1 safety patches separate so `bayan v0.4.x` stays shippable without touching `bayan` `main`.
 2. **Phase B (M2–M6 — Clean-Room v2 Engine):** Build `ucd`, `bidi`, `shaper`, `width`, `grid`, `security`, `isolate`, `vt`, `render`, `pty`, `conpty`, `a11y`, and `engine` sequentially behind CI gates.
-3. **Phase C (M7 — Differential Parity & Cutover):** Run `internal/parity` comparing `v1` baseline output against `v2` across `testdata/torture_100.json` (`T001–T015+`), `hyperfine` cold-start (`< 10 ms`), and `100 MB` flood RSS (`< 20 MiB`). Cutover occurs only when `v2` matches or beats `v1` on every fixture with `0` regressions.
+3. **Phase C (M7 — Differential Parity & Cutover):** Run `internal/parity` comparing `v1` baseline output against `v2` across `internal/parity/testdata/torture_100.json` (`T001–T015+`), `hyperfine` cold-start (`< 10 ms`), and `100 MB` flood RSS (`< 20 MiB`). Cutover occurs only when `v2` matches or beats `v1` on every fixture with `0` regressions.
 
 ---
 
 ## 2. Differential Parity Harness (`internal/parity`)
 
-- **Inputs:** `testdata/torture_100.json` replayed at chunk sizes `[1, 7, 64, 4096]` bytes.
+- **Inputs:** `internal/parity/testdata/torture_100.json` replayed at chunk sizes `[1, 7, 64, 4096]` bytes.
 - **Oracles:**
   1. **Chunk-Size Invariance:** `v2` final grid and visual output MUST be byte-identical across all 4 chunk sizes.
   2. **Logical Round-Trip (`C11`):** `VisualToLogical` (reverse visual→logical FIRST, unshape Presentation Forms SECOND, then `NFKC` inside the test oracle only) MUST match `want_logical` accounting for `Lam-Alef` `2→1` collapse.
@@ -32,7 +32,7 @@ type Engine interface {
 
 ---
 
-## 3. Milestone M1 — Exact v1 Hardening Delta (`patches/v1/`)
+## 3. Milestone M1 — Exact v1 Hardening Delta (historical patch names)
 
 | Patch | Target | Gap Closed | Verification |
 |---|---|---|---|

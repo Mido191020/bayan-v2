@@ -1,0 +1,2 @@
+go test fuzz v1
+string("\ufd3f\ufd3f(\u0645)\ufd3e\ufd3e")

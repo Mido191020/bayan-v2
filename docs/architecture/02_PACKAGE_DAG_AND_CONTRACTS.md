@@ -226,7 +226,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
    - `Zalgo DoS | 10,000 Mn marks on 1 base | Render hang / OOM | maxCombining=16 counter | Drop excess marks & count | TestZalgoCap16`
 7. **ATAM Quality Scenario & External Oracle**
    - ATAM: `(VT/Render, RLO spoof + E0000 tags, internal/security, line sanitize, strips tags & closes RLO, 0 leaked overrides)`
-   - Ground-Truth Oracle: `T001–T004` in `testdata/torture_100.json`.
+   - Ground-Truth Oracle: `T001–T004` in `internal/parity/testdata/torture_100.json`.
 8. **Executable CI Fitness Function**
    - `go test -race -count=1 ./internal/security`
 
@@ -256,7 +256,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
    - `Fence split across 1-byte reads | ```go split at chunk boundary | Arabic inside code fence corrupted | Isolator persisted per Screen | Evaluates complete line in G2 | TestChunkInvariance (T006)`
 7. **ATAM Quality Scenario & External Oracle**
    - ATAM: `(Render, URL + Arabic + ``` fence, internal/isolate, 1-byte chunks, balances LRI..PDI, byte-identical across [1,7,64,4096])`
-   - Ground-Truth Oracle: `T006–T009`, `T014` in `testdata/torture_100.json`.
+   - Ground-Truth Oracle: `T006–T009`, `T014` in `internal/parity/testdata/torture_100.json`.
 8. **Executable CI Fitness Function**
    - `go test -race -count=1 ./internal/isolate`
 
@@ -452,7 +452,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
 ### Component: `internal/parity`
 
 1. **Single Responsibility & Explicit Non-Goals**
-   - Responsibility: `internal/parity` SHALL execute differential `v1` vs `v2` comparisons and chunk-invariance (`[1, 7, 64, 4096]`) replays against `testdata/torture_100.json`.
+   - Responsibility: `internal/parity` SHALL execute differential `v1` vs `v2` comparisons and chunk-invariance (`[1, 7, 64, 4096]`) replays against `internal/parity/testdata/torture_100.json`.
    - Non-Goals: MUST NOT be compiled into the production `bayan-v2` release binary or import `net/http`.
 2. **Public Contracts & Invariants**
    - Go Signatures:
@@ -466,7 +466,7 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
      }
      func CompareFixture(fx Fixture, v1Bin string, v2Eng engine.Engine) DiffReport
      ```
-   - Pre/Post: Zero raw RTL in `torture_100.json`; all chunk sizes `[1, 7, 64, 4096]` produce byte-identical final grids. `testdata/fuzz/` is the canonical seed mirror; M2–M6 packages sync seeds into `<pkg>/testdata/fuzz/<FuzzName>/` where `go test -fuzz` auto-discovers them.
+   - Pre/Post: Zero raw RTL in `torture_100.json`; all chunk sizes `[1, 7, 64, 4096]` produce byte-identical final grids. Store seeds in `<pkg>/testdata/fuzz/<FuzzName>/` where `go test -fuzz` auto-discovers them.
 3. **Memory Layout & Allocation Budget**
    - `DiffReport`: `FixtureID`, `V1Visual`, `V2Visual` (48 B, ptrs) first, `LatencyDiff` (8 B), `Passed` (1 B) — test-only package.
 4. **Dependency DAG Rules (`.go-arch-lint.yml`)**
@@ -478,6 +478,6 @@ Pointer-first ordering places all GC-traced fields at the lowest offsets so Go's
    - `Regression in v2 vs v1 | BiDi/shaping drift | Silent visual corruption | Differential harness | Fail CI with exact diff | TestParityTorture100`
 7. **ATAM Quality Scenario & External Oracle**
    - ATAM: `(CI, torture_100.json T001-T015, internal/parity, [1,7,64,4096] chunks, asserts grid equality, 100% invariant)`
-   - Ground-Truth Oracle: `testdata/torture_100.json` + `v1` reference binary.
+   - Ground-Truth Oracle: `internal/parity/testdata/torture_100.json` + `v1` reference binary.
 8. **Executable CI Fitness Function**
    - `go test -race -count=1 ./internal/parity`
