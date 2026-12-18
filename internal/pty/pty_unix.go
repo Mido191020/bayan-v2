@@ -28,7 +28,7 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 	}
 	cols, rows := ClampSize(cfg.Cols, cfg.Rows)
 
-	ptmFd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	ptmFd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("pty: open /dev/ptmx: %w", err)
 	}
@@ -74,7 +74,6 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 		return nil, fmt.Errorf("pty: start: %w", err)
 	}
 	_ = pts.Close()
-	_ = unix.SetNonblock(ptmFd, true)
 
 	return &unixSession{ptm: ptm, cmd: cmd}, nil
 }
@@ -95,9 +94,12 @@ func (s *unixSession) Write(p []byte) (int, error) {
 }
 
 func (s *unixSession) Resize(cols, rows uint16) error {
-	cols, rows = ClampSize(cols, rows)
-	ws := &unix.Winsize{Row: rows, Col: cols}
-	return unix.IoctlSetWinsize(int(s.ptm.Fd()), unix.TIOCSWINSZ, ws)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return os.ErrClosed
+	}
+	return resizeMaster(s.ptm, cols, rows)
 }
 
 func (s *unixSession) Wait() (int, error) {

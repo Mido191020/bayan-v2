@@ -33,28 +33,35 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pty: open /dev/ptmx: %w", err)
 	}
-	ptm := os.NewFile(uintptr(ptmFd), "/dev/ptmx")
 
 	if err := unix.IoctlSetInt(ptmFd, unix.TIOCPTYGRANT, 0); err != nil {
-		_ = ptm.Close()
+		_ = unix.Close(ptmFd)
 		return nil, fmt.Errorf("pty: TIOCPTYGRANT: %w", err)
 	}
 	if err := unix.IoctlSetInt(ptmFd, unix.TIOCPTYUNLK, 0); err != nil {
-		_ = ptm.Close()
+		_ = unix.Close(ptmFd)
 		return nil, fmt.Errorf("pty: TIOCPTYUNLK: %w", err)
 	}
 
 	var nameBuf [128]byte
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(ptmFd), uintptr(unix.TIOCPTYGNAME), uintptr(unsafe.Pointer(&nameBuf[0]))); errno != 0 { //nolint:staticcheck,gosec // x/sys has no TIOCPTYGNAME wrapper. Darwin writes into the fixed 128-byte buffer.
-		_ = ptm.Close()
+		_ = unix.Close(ptmFd)
 		return nil, fmt.Errorf("pty: TIOCPTYGNAME: %w", errno)
 	}
 	ptsName := unix.ByteSliceToString(nameBuf[:])
 	pts, err := os.OpenFile(ptsName, os.O_RDWR, 0) // #nosec G304 -- Device name returned by the kernel for this PTY.
 	if err != nil {
-		_ = ptm.Close()
+		_ = unix.Close(ptmFd)
 		return nil, fmt.Errorf("pty: open %s: %w", ptsName, err)
 	}
+
+	// Open the slave before registering the nonblocking master with kqueue.
+	if err := unix.SetNonblock(ptmFd, true); err != nil {
+		_ = pts.Close()
+		_ = unix.Close(ptmFd)
+		return nil, fmt.Errorf("pty: set nonblocking: %w", err)
+	}
+	ptm := os.NewFile(uintptr(ptmFd), "/dev/ptmx")
 
 	if termios, err := unix.IoctlGetTermios(int(pts.Fd()), unix.TIOCGETA); err == nil {
 		termios.Iflag |= unix.IUTF8
@@ -80,7 +87,6 @@ func StartUnix(ctx context.Context, cfg Config) (Session, error) {
 		return nil, fmt.Errorf("pty: start: %w", err)
 	}
 	_ = pts.Close()
-	_ = unix.SetNonblock(ptmFd, true)
 
 	return &darwinSession{ptm: ptm, cmd: cmd}, nil
 }
@@ -101,9 +107,12 @@ func (s *darwinSession) Write(p []byte) (int, error) {
 }
 
 func (s *darwinSession) Resize(cols, rows uint16) error {
-	cols, rows = ClampSize(cols, rows)
-	ws := &unix.Winsize{Row: rows, Col: cols}
-	return unix.IoctlSetWinsize(int(s.ptm.Fd()), unix.TIOCSWINSZ, ws)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return os.ErrClosed
+	}
+	return resizeMaster(s.ptm, cols, rows)
 }
 
 func (s *darwinSession) Wait() (int, error) {

@@ -1,13 +1,17 @@
 package engine
 
-import "bytes"
+import (
+	"bytes"
+	"unicode/utf8"
+)
 
 const (
 	ptGround = iota
 	ptEsc
 	ptCSI
 	ptOSC
-	ptOSCEsc
+	ptDrainOSC
+	ptDrainCSI
 )
 
 const (
@@ -17,15 +21,22 @@ const (
 
 // PassthroughSanitizer is a stateful, chunk-boundary-safe filter for raw
 // alt-screen passthrough bytes. It strips OSC 52 clipboard queries, CSI 21 t
-// window-title queries, and ENQ (0x05), while forwarding all other bytes verbatim.
+// window-title queries, and ENQ (0x05), dropping oversized candidates through their terminator.
 type PassthroughSanitizer struct {
-	buf   []byte
-	out   []byte
-	state int
+	buf     []byte
+	out     []byte
+	state   int
+	matched int
+	pending [utf8.UTFMax]byte
+	used    byte
+	escaped bool
 }
 
 // Reset clears any buffered partial escape sequence.
 func (s *PassthroughSanitizer) Reset() {
+	s.used = 0
+	s.matched = 0
+	s.escaped = false
 	s.state = ptGround
 	s.buf = s.buf[:0]
 }
@@ -40,159 +51,141 @@ func (s *PassthroughSanitizer) Sanitize(chunk []byte) []byte {
 	return s.out
 }
 
-func (s *PassthroughSanitizer) feedByte(b byte) {
-	switch s.state {
-	case ptGround:
-		switch b {
-		case 0x05: // ENQ: strip
-			return
-		case 0x1B: // ESC
-			s.buf = append(s.buf[:0], b)
-			s.state = ptEsc
-		default:
-			s.out = append(s.out, b)
-		}
+// C1 bytes can also occur inside UTF-8, including across chunk boundaries.
+func (s *PassthroughSanitizer) continuation(b byte) bool {
+	if utf8.RuneStart(b) {
+		s.used = 0
+	}
+	if b < utf8.RuneSelf {
+		return false
+	}
+	s.pending[s.used] = b
+	s.used++
+	prefix := s.pending[:s.used]
+	if !utf8.FullRune(prefix) {
+		return s.used > 1
+	}
+	s.used = 0
+	_, size := utf8.DecodeRune(prefix)
+	return size > 1
+}
 
-	case ptEsc:
+func (s *PassthroughSanitizer) feedByte(b byte) {
+	cont := s.continuation(b)
+	if b == 5 {
+		return
+	}
+	switch s.state {
+	case ptDrainCSI:
+		if b >= 0x40 && b <= 0x7e {
+			s.Reset()
+		}
+		return
+	case ptOSC, ptDrainOSC:
+		s.feedOSC(b, cont)
+		return
+	}
+	switch {
+	case b == 0x1b:
+		s.buf = append(s.buf[:0], b)
+		s.state = ptEsc
+	case !cont && b == 0x9b:
+		s.state = ptDrainCSI
+	case !cont && b == 0x9d:
+		s.state = ptDrainOSC
+	case s.state == ptEsc:
+		s.buf = append(s.buf, b)
 		switch b {
 		case '[':
-			s.buf = append(s.buf, b)
 			s.state = ptCSI
 		case ']':
-			s.buf = append(s.buf, b)
+			s.matched = 0
 			s.state = ptOSC
-		case 0x1B:
-			s.out = append(s.out, s.buf...)
-			s.buf = append(s.buf[:0], b)
-		case 0x05: // ENQ: flush ESC, drop ENQ
-			s.out = append(s.out, s.buf...)
-			s.buf = s.buf[:0]
-			s.state = ptGround
 		default:
-			s.buf = append(s.buf, b)
-			s.out = append(s.out, s.buf...)
-			s.buf = s.buf[:0]
-			s.state = ptGround
+			s.forward()
 		}
-
-	case ptCSI:
+	case s.state == ptCSI:
 		s.feedCSI(b)
-	case ptOSC:
-		s.feedOSC(b)
-	case ptOSCEsc:
-		s.feedOSCEsc(b)
+	default:
+		s.out = append(s.out, b)
 	}
+}
+
+func (s *PassthroughSanitizer) forward() {
+	s.out = append(s.out, s.buf...)
+	s.buf = s.buf[:0]
+	s.state = ptGround
 }
 
 func (s *PassthroughSanitizer) feedCSI(b byte) {
-	switch {
-	case b == 0x05:
+	if b >= 0x40 && b <= 0x7e {
+		s.buf = append(s.buf, b)
+		if isCSI21t(s.buf) {
+			s.Reset()
+		} else {
+			s.forward()
+		}
 		return
-	case b == 0x1B:
-		s.out = append(s.out, s.buf...)
-		s.buf = append(s.buf[:0], b)
-		s.state = ptEsc
-	case b >= 0x20 && b <= 0x3F:
-		if len(s.buf) >= maxCSIBuf {
-			s.out = append(s.out, s.buf...)
-			s.out = append(s.out, b)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-			return
-		}
-		s.buf = append(s.buf, b)
-	case b >= 0x40 && b <= 0x7E:
-		s.buf = append(s.buf, b)
-		if !isCSI21t(s.buf) {
-			s.out = append(s.out, s.buf...)
-		}
+	}
+	if len(s.buf) >= maxCSIBuf || b < 0x20 || b > 0x3f {
 		s.buf = s.buf[:0]
-		s.state = ptGround
-	default:
-		s.out = append(s.out, s.buf...)
-		s.out = append(s.out, b)
+		s.state = ptDrainCSI
+		return
+	}
+	s.buf = append(s.buf, b)
+}
+
+func (s *PassthroughSanitizer) feedOSC(b byte, cont bool) {
+	end := b == 7 || (b == 0x9c && !cont) || (s.escaped && b == '\\')
+	wasEsc := s.escaped
+	s.escaped = b == 0x1b
+	if s.state == ptDrainOSC {
+		if end {
+			s.Reset()
+		}
+		return
+	}
+	if !end && (wasEsc || (!cont && (b == 0x9b || b == 0x9d))) {
 		s.buf = s.buf[:0]
-		s.state = ptGround
+		s.state = ptDrainOSC
+		return
+	}
+	if end {
+		s.finishOSC(b)
+		s.Reset()
+		return
+	}
+	if len(s.buf) >= maxOSCBuf {
+		s.buf = s.buf[:0]
+		s.state = ptDrainOSC
+		return
+	}
+	s.buf = append(s.buf, b)
+	s.matchOSC(b)
+}
+
+func (s *PassthroughSanitizer) finishOSC(b byte) {
+	body := s.buf[2:]
+	if b == '\\' {
+		body = body[:len(body)-1]
+	}
+	if !bytes.HasSuffix(body, []byte(";?")) {
+		s.buf = append(s.buf, b)
+		s.forward()
 	}
 }
 
-func (s *PassthroughSanitizer) feedOSC(b byte) {
-	if len(s.buf) < 5 {
-		expected := "52;"[len(s.buf)-2]
-		switch b {
-		case expected:
-			s.buf = append(s.buf, b)
-		case 0x1B:
-			s.out = append(s.out, s.buf...)
-			s.buf = append(s.buf[:0], b)
-			s.state = ptEsc
-		case 0x05:
-			s.out = append(s.out, s.buf...)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-		default:
-			s.out = append(s.out, s.buf...)
-			s.out = append(s.out, b)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-		}
+// Release unrelated OSCs without buffering their titles or links.
+func (s *PassthroughSanitizer) matchOSC(b byte) {
+	const command = "52;"
+	if s.matched == len(command) || b == 0x1b || (s.matched == 0 && b == '0') {
 		return
 	}
-	switch b {
-	case 0x07: // BEL
-		s.buf = append(s.buf, b)
-		if !isOSC52Query(s.buf) {
-			s.out = append(s.out, s.buf...)
-		}
-		s.buf = s.buf[:0]
-		s.state = ptGround
-	case 0x1B:
-		s.buf = append(s.buf, b)
-		s.state = ptOSCEsc
-	case 0x05:
+	if b != command[s.matched] {
+		s.forward()
 		return
-	default:
-		if len(s.buf) >= maxOSCBuf {
-			s.out = append(s.out, s.buf...)
-			s.out = append(s.out, b)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-			return
-		}
-		s.buf = append(s.buf, b)
 	}
-}
-
-func (s *PassthroughSanitizer) feedOSCEsc(b byte) {
-	switch b {
-	case '\\': // ST
-		s.buf = append(s.buf, b)
-		if !isOSC52Query(s.buf) {
-			s.out = append(s.out, s.buf...)
-		}
-		s.buf = s.buf[:0]
-		s.state = ptGround
-	case 0x1B:
-		if len(s.buf) >= maxOSCBuf {
-			s.out = append(s.out, s.buf...)
-			s.buf = append(s.buf[:0], b)
-			s.state = ptEsc
-			return
-		}
-		s.buf = append(s.buf, b)
-	case 0x05:
-		s.state = ptOSC
-	default:
-		if len(s.buf) >= maxOSCBuf {
-			s.out = append(s.out, s.buf...)
-			s.out = append(s.out, b)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-			return
-		}
-		s.buf = append(s.buf, b)
-		s.state = ptOSC
-	}
+	s.matched++
 }
 
 func isCSI21t(seq []byte) bool {
@@ -216,19 +209,4 @@ func isCSI21t(seq []byte) bool {
 		return false
 	}
 	return val == 21
-}
-
-func isOSC52Query(seq []byte) bool {
-	if len(seq) < 7 {
-		return false
-	}
-	var body []byte
-	if seq[len(seq)-1] == 0x07 {
-		body = seq[5 : len(seq)-1]
-	} else if seq[len(seq)-2] == 0x1B && seq[len(seq)-1] == '\\' {
-		body = seq[5 : len(seq)-2]
-	} else {
-		return false
-	}
-	return bytes.HasSuffix(body, []byte(";?")) || bytes.Equal(body, []byte("?"))
 }
