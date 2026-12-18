@@ -16,8 +16,9 @@ bench:
 pgo-profile:
 	go test -run=^$$ -bench=. -cpuprofile=cmd/bayan-v2/default.pgo ./internal/bidi ./internal/shaper ./internal/render
 
-# testdata/fuzz/ is the canonical seed mirror; M2-M6 packages sync seeds into <pkg>/testdata/fuzz/<FuzzName>/
+# Go loads seeds from each package's testdata/fuzz/<FuzzName>/ directory.
 fuzz:
+	go test -fuzz=FuzzVTToRender -fuzztime=30s ./internal/engine
 	go test -fuzz=FuzzVTParser -fuzztime=30s ./internal/vt
 	go test -fuzz=FuzzBidi -fuzztime=30s ./internal/bidi
 	go test -fuzz=FuzzShaper -fuzztime=30s ./internal/shaper

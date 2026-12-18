@@ -1,0 +1,2 @@
+go test fuzz v1
+string("\u0645\u06cc\u200c\u0628\u200d\u0640\U0001f469\u200d\U0001f4bb\u26a0\ufe0f\U0001f1ea\U0001f1ec")
