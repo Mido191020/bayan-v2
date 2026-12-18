@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Mido191020/bayan-v2/internal/bidi"
 	"github.com/Mido191020/bayan-v2/internal/isolate"
@@ -22,7 +23,7 @@ const (
 // Escape sequences divide independently styled text runs. Count visual
 // cells across runs, but keep closing escapes even after clipping text.
 func renderLine(line string, cols, flags uint32) string {
-	if flags&passthrough != 0 {
+	if flags&passthrough != 0 && flags&sanitize == 0 {
 		return line
 	}
 	var out strings.Builder
@@ -32,32 +33,66 @@ func renderLine(line string, cols, flags uint32) string {
 	var cells int64
 	clipped := false
 	for len(line) > 0 {
-		text, rest, esc := strings.Cut(line, "\x1b")
+		text, seq, rest := cutEscape(line, flags)
 		if flags&sanitize != 0 {
 			text = string(security.SanitizeControlRunes(security.SanitizeRunes([]rune(text), nil), nil))
 		}
-		parts := []string{text}
-		if flags&barriers != 0 {
-			parts = isolate.SplitBarriers(text)
+		if flags&passthrough != 0 {
+			out.WriteString(text)
+		} else {
+			cells, clipped = writeRun(&out, text, flags, &shape, &reorder, &budget, cells, int64(cols), clipped)
 		}
-		for _, part := range parts {
-			if clipped {
-				break
-			}
-			visual := visualRun(part, flags, &shape, &reorder, &budget)
-			cells, clipped = writeClusters(&out, visual, cells, int64(cols))
+		if len(seq) > 0 && flags&(preserve|passthrough) != 0 && (flags&sanitize == 0 || !unsafeQuery(seq[1:])) {
+			out.WriteString(seq)
 		}
-		if !esc {
-			break
-		}
-		n := escapeLength(rest)
-		if flags&preserve != 0 && (flags&sanitize == 0 || !unsafeQuery(rest[:n])) {
-			out.WriteByte(0x1b)
-			out.WriteString(rest[:n])
-		}
-		line = rest[n:]
+		line = rest
 	}
 	return out.String()
+}
+
+// Only interpret raw C1 bytes at rune boundaries. The byte values also
+// occur as continuation bytes in ordinary Arabic and Cyrillic text.
+func cutEscape(line string, flags uint32) (text, seq, rest string) {
+	for i, r := range line {
+		if r == 0x1b {
+			tail := line[i+1:]
+			n := escapeLength(tail)
+			return line[:i], line[i : i+1+n], tail[n:]
+		}
+		if flags&sanitize == 0 {
+			continue
+		}
+		if r == utf8.RuneError && line[i] >= 0x80 && line[i] <= 0x9f {
+			r = rune(line[i])
+		}
+		if r >= 0x80 && r <= 0x9f {
+			_, size := utf8.DecodeRuneInString(line[i:])
+			tail := line[i+size:]
+			switch r {
+			case 0x9b:
+				tail = tail[csiLength(tail):]
+			case 0x9d:
+				tail = tail[oscLength(tail):]
+			}
+			return line[:i], "", tail
+		}
+	}
+	return line, "", ""
+}
+
+func writeRun(out *strings.Builder, text string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch, budget *bidi.IsolateBudget, cells, cols int64, clipped bool) (int64, bool) {
+	parts := []string{text}
+	if flags&barriers != 0 {
+		parts = isolate.SplitBarriers(text)
+	}
+	for _, part := range parts {
+		if clipped {
+			break
+		}
+		visual := visualRun(part, flags, shape, reorder, budget)
+		cells, clipped = writeClusters(out, visual, cells, cols)
+	}
+	return cells, clipped
 }
 
 func visualRun(part string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch, budget *bidi.IsolateBudget) string {
@@ -94,16 +129,72 @@ func writeClusters(out *strings.Builder, visual string, cells, cols int64) (int6
 }
 
 func unsafeQuery(seq string) bool {
-	if strings.HasPrefix(seq, "[") && strings.HasSuffix(seq, "t") {
-		op, _, _ := strings.Cut(seq[1:len(seq)-1], ";")
-		return strings.TrimLeft(op, "0") == "21"
+	if len(seq) == 0 {
+		return true
 	}
-	if strings.HasPrefix(seq, "]") {
-		op, body, _ := strings.Cut(seq[1:], ";")
-		body = strings.TrimSuffix(strings.TrimSuffix(body, "\a"), "\x1b\\")
-		return strings.TrimLeft(op, "0") == "52" && (body == "?" || strings.HasSuffix(body, ";?"))
+	switch seq[0] {
+	case '[':
+		last := seq[len(seq)-1]
+		if len(seq) < 2 || last < 0x40 || last > 0x7e {
+			return true
+		}
+		for _, r := range seq[1 : len(seq)-1] {
+			if r < 0x20 || r > 0x3f {
+				return true
+			}
+		}
+		op, _, _ := strings.Cut(seq[1:len(seq)-1], ";")
+		return last == 't' && strings.TrimLeft(op, "0") == "21"
+	case ']':
+		return !safeOSC(seq[1:])
 	}
 	return false
+}
+
+func safeOSC(seq string) bool {
+	// Match the VT parser string limit without importing the parser.
+	if len(seq) > 2<<20 {
+		return false
+	}
+	switch {
+	case strings.HasSuffix(seq, "\x1b\\"), strings.HasSuffix(seq, "\u009c"):
+		seq = seq[:len(seq)-2]
+	case strings.HasSuffix(seq, "\a"), strings.HasSuffix(seq, "\x9c") && !utf8.ValidString(seq):
+		seq = seq[:len(seq)-1]
+	default:
+		return false
+	}
+	if !utf8.ValidString(seq) {
+		return false
+	}
+	for _, r := range seq {
+		if r < 0x20 || r >= 0x7f && r <= 0x9f {
+			return false
+		}
+	}
+	op, body, ok := strings.Cut(seq, ";")
+	switch strings.TrimLeft(op, "0") {
+	case "52":
+		return ok && strings.Contains(body, ";") && !strings.Contains(body, "?")
+	case "8":
+		return safeHyperlink(body)
+	}
+	return true
+}
+
+func safeHyperlink(body string) bool {
+	params, uri, ok := strings.Cut(body, ";")
+	if !ok || strings.ContainsAny(body, " \\") || !security.ValidateOSC8URI(uri) {
+		return false
+	}
+	if strings.HasPrefix(uri, "file:") && (!strings.HasPrefix(uri, "file:///") || strings.HasPrefix(uri, "file:////")) {
+		return false
+	}
+	if params == "" {
+		return true
+	}
+	id, ok := strings.CutPrefix(params, "id=")
+	return ok && security.ValidateOSC8ID(id)
 }
 
 // Length after ESC, including the CSI final byte or OSC terminator.
@@ -113,28 +204,35 @@ func escapeLength(s string) int {
 	}
 	switch s[0] {
 	case '[':
-		for i := 1; i < len(s); i++ {
-			if s[i] == 0x1b {
-				return i
-			}
-			if s[i] >= 0x40 && s[i] <= 0x7e {
-				return i + 1
-			}
-		}
+		return 1 + csiLength(s[1:])
 	case ']':
-		return oscLength(s)
+		return 1 + oscLength(s[1:])
 	default:
 		if s[0] >= 0x30 && s[0] <= 0x7e {
 			return 1
 		}
 		return 0
 	}
+}
+
+func csiLength(s string) int {
+	for i := range len(s) {
+		if s[i] == 0x1b {
+			return i
+		}
+		if s[i] >= 0x40 && s[i] <= 0x7e {
+			return i + 1
+		}
+	}
 	return len(s)
 }
 
 func oscLength(s string) int {
-	for i := 1; i < len(s); i++ {
-		if s[i] == 7 {
+	for i, r := range s {
+		if r == 0x9c {
+			return i + 2
+		}
+		if s[i] == 7 || s[i] == 0x9c {
 			return i + 1
 		}
 		if s[i] == 0x1b {
