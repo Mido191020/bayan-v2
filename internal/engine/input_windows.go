@@ -37,3 +37,8 @@ func readInputFile(ctx context.Context, f *os.File, p []byte) (int, error) {
 	}
 	return n, err
 }
+
+func terminalOutput() bool {
+	var mode uint32
+	return windows.GetConsoleMode(windows.Handle(os.Stdout.Fd()), &mode) == nil
+}

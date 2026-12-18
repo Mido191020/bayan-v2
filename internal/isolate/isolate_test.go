@@ -50,3 +50,19 @@ func TestTechnicalBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestPreIsolateLimit(t *testing.T) {
+	for _, prefix := range []string{"", strings.Repeat("\u2067א\u2069", 20)} {
+		in := prefix + strings.Repeat(" --flag, ", 40)
+		got := PreIsolate(in)
+		if n := strings.Count(got, "\u2069"); n != 32 {
+			t.Errorf("got %d close marks, want 32", n)
+		}
+		if n := strings.Count(got, "\u2066") + strings.Count(got, "\u2067"); n != 32 {
+			t.Errorf("got %d open marks, want 32", n)
+		}
+		if strings.ReplaceAll(got, "\u2066--flag\u2069", "--flag") != in {
+			t.Fatal("token text lost")
+		}
+	}
+}

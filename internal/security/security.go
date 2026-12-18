@@ -72,11 +72,11 @@ func ValidateOSC8URI(uri string) bool {
 	if uri == "" {
 		return true // empty URI closes hyperlink
 	}
-	if len(uri) > 2048 {
+	if len(uri) > 2083 {
 		return false
 	}
 	for i := 0; i < len(uri); i++ {
-		if uri[i] < 0x20 || uri[i] == 0x7F {
+		if uri[i] < 0x20 || uri[i] > 0x7E {
 			return false
 		}
 	}
@@ -84,4 +84,17 @@ func ValidateOSC8URI(uri string) bool {
 		strings.HasPrefix(uri, "http://") ||
 		strings.HasPrefix(uri, "file://") ||
 		strings.HasPrefix(uri, "mailto:")
+}
+
+// ValidateOSC8ID rejects bytes that could delimit parameters or inject controls.
+func ValidateOSC8ID(id string) bool {
+	if len(id) >= 250 {
+		return false
+	}
+	for i := range len(id) {
+		if id[i] < 0x20 || id[i] > 0x7e || id[i] == ';' || id[i] == ':' {
+			return false
+		}
+	}
+	return true
 }

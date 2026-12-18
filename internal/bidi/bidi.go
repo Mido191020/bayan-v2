@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	MaxDepth        = 125
-	MaxBracketDepth = 63
+	MaxDepth           = 125
+	maxIsolatesPerLine = 32
+	MaxBracketDepth    = 63
 )
 
 // ParagraphDir specifies the base paragraph direction.
@@ -103,6 +104,52 @@ func growSlice[T any](s []T, n int) []T {
 // ReorderLogicalToVisual reorders logical runes into visual order using UAX #9.
 // Returns (visualRunes, paraLevel).
 func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, scr *Scratch) ([]rune, uint8) {
+	var budget IsolateBudget
+	return budget.Reorder(logical, dir, scr)
+}
+
+// IsolateBudget shares the row limit across independently reordered segments.
+// Use a fresh zero value for each terminal line.
+type IsolateBudget struct {
+	used int
+}
+
+// Remaining returns the number of isolate initiators still allowed on this row.
+func (b *IsolateBudget) Remaining() int { return maxIsolatesPerLine - b.used }
+
+// Ignore excess controls as X9 boundary neutrals without losing source indices.
+// Count ignored nesting so an inner PDI cannot close an accepted outer isolate.
+func (b *IsolateBudget) limit(classes []ucd.BidiClass) {
+	overflow := 0
+	for i, c := range classes {
+		switch c {
+		case ucd.BidiLRI, ucd.BidiRLI, ucd.BidiFSI:
+			if b.used < maxIsolatesPerLine {
+				b.used++
+				continue
+			}
+			overflow++
+			classes[i] = ucd.BidiBN
+		case ucd.BidiPDI:
+			if overflow > 0 {
+				overflow--
+				classes[i] = ucd.BidiBN
+			}
+		}
+	}
+}
+
+func (b *IsolateBudget) classify(logical []rune, scr *Scratch) {
+	scr.classes = growSlice(scr.classes, len(logical))
+	for i, r := range logical {
+		scr.classes[i] = ucd.LookupBidi(r)
+	}
+
+	b.limit(scr.classes)
+}
+
+// Reorder applies ReorderLogicalToVisual to one segment of the current row.
+func (b *IsolateBudget) Reorder(logical []rune, dir ParagraphDir, scr *Scratch) ([]rune, uint8) {
 	if scr == nil {
 		scr = &Scratch{}
 	}
@@ -118,11 +165,7 @@ func ReorderLogicalToVisual(logical []rune, dir ParagraphDir, scr *Scratch) ([]r
 		return scr.visual, 0
 	}
 
-	scr.classes = growSlice(scr.classes, n)
-	for i, r := range logical {
-		scr.classes[i] = ucd.LookupBidi(r)
-	}
-
+	b.classify(logical, scr)
 	levels, order, paraLevel := reorderWithClasses(logical, scr.classes, dir, scr)
 	restoreClusters(logical, order)
 	scr.visual = growSlice(scr.visual, n)
@@ -167,6 +210,8 @@ func ReorderClasses(classes []ucd.BidiClass, dir ParagraphDir, scr *Scratch) ([]
 	}
 	scr.classes = growSlice(scr.classes, n)
 	copy(scr.classes, classes)
+	var budget IsolateBudget
+	budget.limit(scr.classes)
 	return reorderWithClasses(nil, scr.classes, dir, scr)
 }
 
@@ -390,13 +435,25 @@ func (scr *Scratch) reverseLevel(lv uint8) {
 	}
 }
 
+// FirstStrong returns the UAX #9 P2 direction outside isolate scopes.
+// A neutral head leaves direction automatic for soft-wrapped continuations.
+func (scr *Scratch) FirstStrong(runes []rune) ParagraphDir {
+	var budget IsolateBudget
+	budget.classify(runes, scr)
+	return firstStrong(scr.classes)
+}
+
 func resolveParagraphLevel(classes []ucd.BidiClass, dir ParagraphDir) uint8 {
 	if dir == DirLTR {
 		return 0
 	}
-	if dir == DirRTL {
+	if dir == DirRTL || firstStrong(classes) == DirRTL {
 		return 1
 	}
+	return 0
+}
+
+func firstStrong(classes []ucd.BidiClass) ParagraphDir {
 	isoDepth := 0
 	for _, c := range classes {
 		switch c {
@@ -408,15 +465,15 @@ func resolveParagraphLevel(classes []ucd.BidiClass, dir ParagraphDir) uint8 {
 			}
 		case ucd.BidiL:
 			if isoDepth == 0 {
-				return 0
+				return DirLTR
 			}
 		case ucd.BidiR, ucd.BidiAL:
 			if isoDepth == 0 {
-				return 1
+				return DirRTL
 			}
 		}
 	}
-	return 0
+	return DirAuto
 }
 
 func isExplicitOrBN(c ucd.BidiClass) bool {
