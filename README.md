@@ -4,7 +4,7 @@
 
 **Pure-Go (`CGO_ENABLED=0`) Unicode UAX #9 BiDi & 8-script Perso-Arabic terminal proxy, Go SDK, and WebAssembly engine.**
 
-Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto, Sindhi, Uyghur, and Jawi text in **Windows Terminal, PowerShell, VS Code, macOS Terminal, Linux shells, and AI coding CLIs** (`claude`, `codex`, `gemini`, `opencode`, `git`, `psql`) — in a single zero-dependency static binary with no WSL2, no C/CGO (`libfribidi`/`harfbuzz`), and no patches to your terminal.
+Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto, Sindhi, Uyghur, and Jawi text in **Windows Terminal, PowerShell, VS Code, macOS Terminal, Linux shells, and AI coding CLIs** (`claude`, `codex`, `gemini`, `opencode`, `git`, `psql`) — in a single static binary with zero runtime/CGO dependencies, no WSL2, and no patches to your terminal.
 
 ---
 
@@ -12,7 +12,7 @@ Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto
 
 - **Bayan CLI** (`cmd/bayan-v2`) wraps terminal sessions using PTY or ConPTY.
 - **Go SDK** (`pkg/bidi` and `pkg/shaper`) provides bidirectional text processing and Arabic-script shaping.
-- **WebAssembly engine** ([`cmd/bayan-wasm`](cmd/bayan-wasm)) provides the renderer for `@bayan/xterm-rtl-addon`.
+- **WebAssembly engine** ([`cmd/bayan-wasm`](cmd/bayan-wasm)) is ready for the upcoming `@bayan/xterm-rtl-addon` integration.
 - **Protocol safeguards** bound wrapped BiDi work, prevent double reversal, preserve terminal direction and split OSC 8 link state, and sanitize terminal escape probes.
 - **WASM ABI** is frozen for the current `cmd/bayan-wasm` renderer and `@bayan/xterm-rtl-addon` integration.
 
@@ -35,14 +35,14 @@ Wrap any shell or AI coding CLI directly:
 
 ```bash
 # AI coding CLIs
-bayan-v2 -- claude
-bayan-v2 -- codex
-bayan-v2 -- gemini
+bayan-v2 claude
+bayan-v2 codex
+bayan-v2 gemini
 
 # Shells & standard tools
-bayan-v2 -- pwsh
-bayan-v2 -- bash
-bayan-v2 -- git log -n 10
+bayan-v2 pwsh
+bayan-v2 bash
+bayan-v2 git log -n 10
 
 # Run environment & terminal diagnostics
 bayan-v2 doctor
@@ -62,7 +62,7 @@ Windows Terminal's canonical RTL issue ([microsoft/terminal#538](https://github.
 
 | Tool | Native Windows (No WSL2) | Runtime & Dependencies | Scripts | AI CLI & ANSI/Table Safe | SDK / WASM Target |
 | --- | --- | --- | --- | --- | --- |
-| **Bayan v2** | **Yes (ConPTY)** + macOS/Linux | Single Go binary (`CGO_ENABLED=0`, 0 deps) | **8 Perso-Arabic scripts** | Yes (`OSC 8`, 24-bit SGR, `│` tables, `DEC 2026`) | `pkg/bidi`, `pkg/shaper`, `bayan-wasm` |
+| **Bayan v2** | **Yes (ConPTY)** + macOS/Linux | Single Go binary with zero runtime/CGO dependencies | **8 Perso-Arabic scripts** | Yes (`OSC 8`, 24-bit SGR, `│` tables, `DEC 2026`) | `pkg/bidi`, `pkg/shaper`, upcoming `bayan-wasm` addon |
 | **rtlwrap** | No (Unix PTY only) | Go binary | Arabic / Persian / Hebrew | Yes (Linux/macOS) | No |
 | **Dosu** | No (Linux/macOS only) | Rust binary | Persian / Arabic / Hebrew | Unix terminals only | No |
 | **Kivun Terminal** | WSL2 VM wrapper (~2 GB) | Ubuntu + Konsole (~6s startup) | Hebrew / Arabic | Yes | No |
@@ -73,7 +73,7 @@ Windows Terminal's canonical RTL issue ([microsoft/terminal#538](https://github.
 
 ## What It Handles Under the Hood
 
-* **Unicode 18.0.0 UAX #9 BiDi Engine (`internal/bidi`, `pkg/bidi`):** Full `P2–P3`, `X1–X10`, `W1–W7`, `N0` paired brackets, `N1–N2`, and `L1–L4` with cluster-atomic reversal, an 8-byte SWAR `< 0x80` pure-ASCII fast path, and verification against official `BidiTest.txt` and `BidiCharacterTest.txt`.
+* **Unicode 18.0.0 UAX #9 BiDi Engine (`internal/bidi`, `pkg/bidi`):** Full `P2–P3`, `X1–X10`, `W1–W7`, `N0` paired brackets, `N1–N2`, and `L1–L4` with cluster-atomic reversal, an 8-byte SWAR `< 0x80` pure-ASCII fast path, and verification against conformance vectors in `internal/bidi/testdata/`.
 * **8-Script Perso-Arabic Contextual Shaping (`internal/shaper`, `pkg/shaper`):** Supports Arabic (`ar`), Persian (`fa`), Urdu (`ur`), Central/Sorani Kurdish (`ckb`), Pashto (`ps`), Sindhi (`sd`), Malay Jawi (`ms-Arab`), and Uyghur (`ug`) — preserving combining diacritics (*tashkeel*) on `Lam-Alef` ligatures and compensating `Lam-Alef` width collapse inside Markdown/box-drawing (`│`) tables.
 * **Technical-Span & ANSI Preservation (`internal/vt`, `internal/isolate`, `internal/render`):** Keeps 24-bit RGB SGR colors, `OSC 8` hyperlinks, Markdown fences, file paths, URLs, and Arabic-Indic digits (`U+0660–U+0669`, `U+06F0–U+06F9`) intact without scrambling LTR islands.
 * **Security-First Stream Sanitization (`internal/security`):** Strips `OSC 52 ; c ; ?` clipboard read probes, `ENQ` (`0x05`), `CSI 21 t` window-title queries, invisible `U+E0000–U+E007F` Unicode tag smuggling, and unbalanced Trojan Source (`CVE-2021-42574`) overrides at EOL — even across chunk boundaries and alt-screen passthrough.
@@ -99,7 +99,7 @@ cmd/gen-ucd/     UCD 18.0.0 lookup-table generator
 pkg/bidi/        Public zero-dependency Go UAX #9 BiDi SDK
 pkg/shaper/      Public zero-dependency Go 8-script Perso-Arabic shaper SDK
 internal/        VT parser, shadow grid, barrier isolator, security filter, PTY/ConPTY, a11y
-testdata/        100-fixture torture suite (torture_100.json) and Unicode conformance vectors
+internal/bidi/testdata/ Unicode conformance vectors
 ```
 
 ---
@@ -110,16 +110,12 @@ testdata/        100-fixture torture suite (torture_100.json) and Unicode confor
 
 ## Licensing
 
-Bayan v2 is **100% MIT licensed**. The [MIT License](LICENSE) covers the CLI, Go SDK, WebAssembly engine and `@bayan/xterm-rtl-addon`. Commercial use is welcome.
+Bayan v2 is **100% MIT licensed**. The [MIT License](LICENSE) covers the CLI, Go SDK, WebAssembly engine and the upcoming `@bayan/xterm-rtl-addon`. Commercial use is welcome.
 
 ---
 
 ## Related
 
-* Previous generation (frozen): [Mido191020/bayan](https://github.com/Mido191020/bayan) (`v0.4.2`)
+* Previous generation: [Mido191020/bayan](https://github.com/Mido191020/bayan) (`v0.4.2`)
 * Security advisories & reporting: [SECURITY.md](./SECURITY.md)
 * Contributing & CLA: [CONTRIBUTING.md](./CONTRIBUTING.md) · [CLA.md](./CLA.md)
-
-## Verification
-
-The current hardening branch has been verified with the full Go test suite, race-enabled tests, `go vet`, architecture lint, Windows engine integration tests, and the WASI/Node smoke test. Hosted CI and manual interactive Windows console cancellation remain to be verified after review.
