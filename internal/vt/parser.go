@@ -58,6 +58,7 @@ type Parser struct {
 	hasParam     bool
 	privateMode  bool
 	interm       byte
+	oscUTF8Need  uint8
 	declrmm      bool
 	SyncMode     bool // DEC 2026 synchronized output
 	ExplicitBidi bool // ECMA-48 SM/RM 8: true = CSI 8 l (Explicit Mode), false = CSI 8 h (Implicit Mode)
@@ -120,6 +121,7 @@ func (p *Parser) feedByte(b byte) {
 	if b == 0x18 || b == 0x1A {
 		p.state = stateGround
 		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
 		return
 	}
 
@@ -134,6 +136,10 @@ func (p *Parser) feedByte(b byte) {
 		p.feedCSI(b)
 
 	case stateCharsetG0:
+		if b == 0x1B {
+			p.state = stateEscape
+			return
+		}
 		switch b {
 		case '0':
 			p.G0Box = true
@@ -158,16 +164,42 @@ func (p *Parser) feedByte(b byte) {
 	}
 }
 
+func advanceUTF8(need *uint8, b byte) bool {
+	if *need > 0 {
+		if b >= 0x80 && b <= 0xBF {
+			*need--
+			return true
+		}
+		*need = 0
+	}
+	switch {
+	case b >= 0xC2 && b <= 0xDF:
+		*need = 1
+	case b >= 0xE0 && b <= 0xEF:
+		*need = 2
+	case b >= 0xF0 && b <= 0xF4:
+		*need = 3
+	}
+	return false
+}
+
 func (p *Parser) finishString(b byte, resume uint8) {
-	if b != '\\' {
-		p.state = resume
+	switch b {
+	case '\\':
+		if resume == stateOSCString {
+			p.dispatchOSC()
+		}
+		p.state = stateGround
+		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
+	case 0x1B:
+		p.oscUTF8Need = 0
 		return
+	default:
+		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
+		p.feedEscape(b)
 	}
-	if resume == stateOSCString {
-		p.dispatchOSC()
-	}
-	p.state = stateGround
-	p.oscBuf = p.oscBuf[:0]
 }
 
 func (p *Parser) decodeUTF8(b byte) bool {
@@ -237,6 +269,9 @@ func (p *Parser) feedGround(b byte) {
 
 func (p *Parser) feedEscape(b byte) {
 	switch b {
+	case 0x1B:
+		// Stay in escape state so ESC ESC [ enters CSI cleanly.
+		return
 	case '[':
 		p.state = stateCSIEntry
 		p.paramCount = 0
@@ -247,20 +282,25 @@ func (p *Parser) feedEscape(b byte) {
 	case ']':
 		p.state = stateOSCString
 		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
 	case 'P':
 		p.state = stateDCSString
 		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
 	case '(':
 		p.state = stateCharsetG0
 	case '_':
 		p.state = stateAPCString
 		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
 	case '^':
 		p.state = statePMString
 		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
 	case 'X':
 		p.state = stateSOSString
 		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
 	case '7':
 		p.Grid.SavedX = p.Grid.CursorX
 		p.Grid.SavedY = p.Grid.CursorY
@@ -274,6 +314,11 @@ func (p *Parser) feedEscape(b byte) {
 		p.Grid.Reset()
 		p.curStyle = unique.Make(grid.Style{})
 		p.curLink = unique.Make(grid.Hyperlink{})
+		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
+		p.utf8Need = 0
+		p.utf8Len = 0
+		p.lastRune = 0
 		p.G0Box = false
 		p.SyncMode = false
 		p.ExplicitBidi = false
@@ -291,6 +336,8 @@ func (p *Parser) feedEscape(b byte) {
 
 func (p *Parser) feedCSI(b byte) {
 	switch {
+	case b == 0x1B:
+		p.state = stateEscape
 	case b >= '0' && b <= '9':
 		p.state = stateCSIParam
 		p.hasParam = true
@@ -323,15 +370,23 @@ func (p *Parser) feedCSI(b byte) {
 }
 
 func (p *Parser) feedString(b byte) {
-	if b == 0x07 { // BEL
+	if advanceUTF8(&p.oscUTF8Need, b) {
+		if len(p.oscBuf) < MaxStringBytes {
+			p.oscBuf = append(p.oscBuf, b)
+		}
+		return
+	}
+	if b == 0x07 || b == 0x9C { // BEL or 8-bit C1 ST (outside active UTF-8 sequence)
 		if p.state == stateOSCString {
 			p.dispatchOSC()
 		}
 		p.state = stateGround
 		p.oscBuf = p.oscBuf[:0]
+		p.oscUTF8Need = 0
 		return
 	}
 	if b == 0x1B {
+		p.oscUTF8Need = 0
 		switch p.state {
 		case stateOSCString:
 			p.state = stateOSCEscape

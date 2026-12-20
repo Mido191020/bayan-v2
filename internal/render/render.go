@@ -35,6 +35,7 @@ type Renderer struct {
 	syncTimer      *time.Timer
 	OnSyncEnd      func()
 	rowBuf         []rune
+	fenceRows      []bool
 	columns        []int
 	ctrlBuf        []rune
 	sanBuf         []rune
@@ -207,7 +208,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	}
 	var paragraph paragraphDirection
 	state := r.frameLinks(g)
-	var fence rune
+	r.updateFenceRows(g)
 	if g.CloseLink {
 		dst = appendOSC8(dst, grid.Hyperlink{})
 		g.CloseLink = false
@@ -215,7 +216,6 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 	for y := 0; y < g.Rows; y++ {
 		// Editing the paragraph head can change the base direction of every continuation.
 		if !g.IsDirty(y) && !g.IsDirty(g.ParagraphStart(y)) {
-			fence = r.cleanRowFence(g, y, fence)
 			continue
 		}
 		dst = append(dst, "\x1b["...)
@@ -226,8 +226,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 			continue
 		}
 		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
-		fence = nextFence(fence, r.sanBuf)
-		if r.A11yMode || r.ExplicitBypass || fence != 0 || bidi.IsASCIIRunes(r.sanBuf) {
+		if r.A11yMode || r.ExplicitBypass || r.fenceRows[y] || bidi.IsASCIIRunes(r.sanBuf) {
 			for x, ch := range r.sanBuf {
 				dst = state.appendRune(dst, row, r.columns, x, ch)
 			}
@@ -554,4 +553,21 @@ func PutBuf(bp *[]byte) {
 	}
 	*bp = (*bp)[:0]
 	bufPool.Put(bp)
+}
+
+// Repaint unchanged rows when an earlier edit changes their fence membership.
+func (r *Renderer) updateFenceRows(g *grid.Grid) {
+	sameSize := len(r.fenceRows) == g.Rows
+	if !sameSize {
+		r.fenceRows = make([]bool, g.Rows)
+	}
+	var fence rune
+	for y := 0; y < g.Rows; y++ {
+		fence = r.cleanRowFence(g, y, fence)
+		inside := fence != 0
+		if sameSize && r.fenceRows[y] != inside {
+			g.MarkDirty(y)
+		}
+		r.fenceRows[y] = inside
+	}
 }

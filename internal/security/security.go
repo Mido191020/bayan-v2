@@ -1,6 +1,7 @@
 package security
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Mido191020/bayan-v2/internal/ucd"
@@ -42,17 +43,23 @@ func SanitizeRunes(in []rune, out []rune) []rune {
 			}
 			stack = append(stack, closer)
 		case 0x202C:
-			if len(stack) > 0 && stack[len(stack)-1] == r {
+			if !slices.Contains(stack, r) {
+				continue
+			}
+			// An isolate prevents PDF from closing an outer embedding.
+			if stack[len(stack)-1] == r {
 				stack = stack[:len(stack)-1]
 			}
 		case 0x2069:
 			// X6a closes embeddings inside the matching isolate only.
-			for i := len(stack) - 1; i >= 0; i-- {
-				if stack[i] == r {
-					stack = stack[:i]
-					break
-				}
+			i := len(stack) - 1
+			for i >= 0 && stack[i] != r {
+				i--
 			}
+			if i < 0 {
+				continue
+			}
+			stack = stack[:i]
 		}
 		out = append(out, r)
 	}
@@ -93,9 +100,9 @@ func ValidateOSC8URI(uri string) bool {
 	}
 	switch strings.ToLower(scheme) {
 	case "https", "http":
-		return strings.HasPrefix(rest, "//")
+		return len(rest) > 2 && strings.HasPrefix(rest, "//")
 	case "mailto":
-		return true
+		return rest != ""
 	case "file":
 		authority, path, found := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
 		return strings.HasPrefix(rest, "//") && found && (authority == "" || strings.EqualFold(authority, "localhost")) && !strings.HasPrefix(path, "/")
