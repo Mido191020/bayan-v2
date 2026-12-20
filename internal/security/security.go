@@ -15,8 +15,8 @@ const MaxCombining = 16
 func SanitizeRunes(in []rune, out []rune) []rune {
 	out = out[:0]
 	combCount := 0
-	openOverrides := 0
-	openIsolates := 0
+	// Store closing controls in opening order, bounded by UAX #9 max_depth.
+	stack := make([]rune, 0, 125)
 
 	for _, r := range in {
 		if r >= 0xE0000 && r <= 0xE007F {
@@ -32,25 +32,32 @@ func SanitizeRunes(in []rune, out []rune) []rune {
 		}
 
 		switch r {
-		case 0x202A, 0x202B, 0x202D, 0x202E:
-			openOverrides++
+		case 0x202A, 0x202B, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068:
+			if len(stack) == cap(stack) {
+				continue
+			}
+			closer := rune(0x202C)
+			if r >= 0x2066 {
+				closer = 0x2069
+			}
+			stack = append(stack, closer)
 		case 0x202C:
-			openOverrides = max(0, openOverrides-1)
-		case 0x2066, 0x2067, 0x2068:
-			openIsolates++
+			if len(stack) > 0 && stack[len(stack)-1] == r {
+				stack = stack[:len(stack)-1]
+			}
 		case 0x2069:
-			openIsolates = max(0, openIsolates-1)
+			// X6a closes embeddings inside the matching isolate only.
+			for i := len(stack) - 1; i >= 0; i-- {
+				if stack[i] == r {
+					stack = stack[:i]
+					break
+				}
+			}
 		}
 		out = append(out, r)
 	}
-
-	for openOverrides > 0 {
-		out = append(out, 0x202C) // PDF
-		openOverrides--
-	}
-	for openIsolates > 0 {
-		out = append(out, 0x2069) // PDI
-		openIsolates--
+	for i := len(stack) - 1; i >= 0; i-- {
+		out = append(out, stack[i])
 	}
 	return out
 }
@@ -76,14 +83,24 @@ func ValidateOSC8URI(uri string) bool {
 		return false
 	}
 	for i := 0; i < len(uri); i++ {
-		if uri[i] < 0x20 || uri[i] > 0x7E {
+		if uri[i] <= 0x20 || uri[i] == '\\' || uri[i] > 0x7E {
 			return false
 		}
 	}
-	return strings.HasPrefix(uri, "https://") ||
-		strings.HasPrefix(uri, "http://") ||
-		strings.HasPrefix(uri, "file://") ||
-		strings.HasPrefix(uri, "mailto:")
+	scheme, rest, ok := strings.Cut(uri, ":")
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(scheme) {
+	case "https", "http":
+		return strings.HasPrefix(rest, "//")
+	case "mailto":
+		return true
+	case "file":
+		authority, path, found := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
+		return strings.HasPrefix(rest, "//") && found && (authority == "" || strings.EqualFold(authority, "localhost")) && !strings.HasPrefix(path, "/")
+	}
+	return false
 }
 
 // ValidateOSC8ID rejects bytes that could delimit parameters or inject controls.
