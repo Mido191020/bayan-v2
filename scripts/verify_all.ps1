@@ -50,27 +50,26 @@ foreach ($t in $targets) {
 Remove-Item -Force bayan-v2.exe -ErrorAction SilentlyContinue
 Remove-Item -Force bayan-v2 -ErrorAction SilentlyContinue
 
-$env:GOOS = "wasip1"
-$env:GOARCH = "wasm"
-$env:CGO_ENABLED = "0"
-Write-Host "Building wasip1/wasm L1 + cmd/bayan-wasm..."
-go build ./internal/ucd ./internal/bidi ./internal/width ./internal/shaper ./internal/security ./internal/isolate ./internal/grid ./internal/vt ./internal/render
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-go build -buildmode=c-shared -trimpath -o bayan.wasm ./cmd/bayan-wasm
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
 try {
+    $env:GOOS = "wasip1"
+    $env:GOARCH = "wasm"
+    $env:CGO_ENABLED = "0"
+    Write-Host "Building wasip1/wasm L1 + cmd/bayan-wasm..."
+    go build ./internal/ucd ./internal/bidi ./internal/width ./internal/shaper ./internal/security ./internal/isolate ./internal/grid ./internal/vt ./internal/render
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    go build -buildmode=c-shared -trimpath -o bayan.wasm ./cmd/bayan-wasm
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
     Write-Host "Running cmd/bayan-wasm/smoke.mjs..."
     node cmd/bayan-wasm/smoke.mjs bayan.wasm
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Remove-Item -Force bayan.wasm -ErrorAction SilentlyContinue
+    Remove-Item Env:GOOS -ErrorAction SilentlyContinue
+    Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
+    Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
 }
-
-Remove-Item Env:GOOS -ErrorAction SilentlyContinue
-Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
-Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
 
 Write-Host "=== 8. go-arch-lint DAG check (pinned to match .github/workflows/ci.yml) ==="
 go run github.com/fe3dback/go-arch-lint@v1.19.3 check

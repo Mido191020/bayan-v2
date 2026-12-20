@@ -72,6 +72,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 
 	"github.com/Mido191020/bayan-v2/pkg/bidi"
@@ -85,8 +86,12 @@ func main() {
 
 	// Streaming writer for chunked UTF-8 / ANSI output:
 	fw := bidi.NewFilterWriter(os.Stdout)
-	_, _ = fw.Write([]byte(shaper.Shape(logical) + "\n"))
-	_ = fw.Flush()
+	if _, err := fw.Write([]byte(shaper.Shape(logical) + "\n")); err != nil {
+		log.Fatal(err)
+	}
+	if err := fw.Flush(); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
 
