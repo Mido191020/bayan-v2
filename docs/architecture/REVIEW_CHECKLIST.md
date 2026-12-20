@@ -52,5 +52,5 @@
 - **P0.6 (`.go-arch-lint.yml`):** Updated `vendors.x-sys.in` to `golang.org/x/sys/**` and removed `parity` from `cmd-bayan.mayDependOn`.
 - **P1.7 (`govet fieldalignment`):** Reordered `ShapedGlyph` (`16 B`), `Isolator` (`16 B`), and `DiffReport` (`64 B`) in `02_PACKAGE_DAG_AND_CONTRACTS.md`.
 - **P1.8 / P1.9 (C4 Level 3 DAG):** Synced `01_SYSTEM_DESIGN.md` with `.go-arch-lint.yml` (removed `REN --> VT`, added `VT --> WID`, `SEC --> UCD`, `ENG --> {VT, GRD, BID, SHP}`, `PAR --> {VT, GRD, REN}`).
-- **P1.10 / P2.11 (CI Pinning & Real Gates):** Pinned `go-arch-lint@v3.2.0` and `govulncheck@v1.1.4`, annotated upstream action tags, added C30 + `setx` CI check, and aligned `04_SECURITY_AND_THREAT_MODEL.md` oracle references.
+- **P1.10 / P2.11 (CI Pinning & Real Gates):** Pinned `go-arch-lint` and `govulncheck` in the [CI workflow](../../.github/workflows/ci.yml), annotated upstream action tags, added C30 + `setx` CI check, and aligned `04_SECURITY_AND_THREAT_MODEL.md` oracle references.
 - **P2.12 (Pugh Matrices):** Normalized Baseline (datum) columns to `0` in `ADR-003`..`ADR-006`.

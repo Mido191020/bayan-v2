@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **bayan-v2**!
 
 ## License & Contributions
 
-**bayan-v2** is **100% MIT licensed** ([LICENSE](./LICENSE)). No Contributor License Agreement is required. By submitting a pull request, you agree that your contributions will be licensed under the same MIT License (inbound = outbound).
+Bayan v2 source code is [MIT licensed](./LICENSE). No Contributor License Agreement is required. By submitting a pull request, you agree that your contributions will be licensed under the same MIT License (inbound = outbound).
 
 ## Before You Start
 
@@ -23,6 +23,7 @@ Thank you for your interest in contributing to **bayan-v2**!
    GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -trimpath -o bayan.wasm ./cmd/bayan-wasm
    node cmd/bayan-wasm/smoke.mjs bayan.wasm
    ```
+   On Windows, run `pwsh -NoProfile -File scripts/verify_all.ps1` from the repository root for the full matrix (Go, a C compiler for race tests, Node.js 22+, Python with PyYAML, and Git). Run `pwsh -NoProfile -File scripts/verify_all_test.ps1` to check the verifier’s failure handling.
 3. Keep commits focused and follow [Conventional Commits](https://www.conventionalcommits.org/) (e.g., `feat:`, `fix:`, `docs:`, `chore:`).
 4. Open a Pull Request against `main` using the PR template, with a clear description of the change and test results.
 

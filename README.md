@@ -4,7 +4,7 @@
 
 أداة سطر أوامر ومكتبة Go ومحرك WebAssembly لإصلاح عرض النصوص العربية والفارسية والأردية (و5 لغات أخرى) داخل الطرفيات بدون WSL2.
 
-![Bayan before and after Arabic terminal rendering](./docs/assets/before-after.png)
+![Bayan v2 WASM output before and after Arabic shaping and reordering](./docs/assets/before-after.svg)
 
 Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto, Sindhi, Uyghur, and Jawi text in **Windows Terminal, PowerShell, VS Code, macOS Terminal, Linux shells, and streaming AI coding CLIs** — in a single static binary (`CGO_ENABLED=0`, zero external C/runtime dependencies; `golang.org/x/sys` only for OS syscalls), no WSL2, and no terminal patches.
 
@@ -18,8 +18,8 @@ Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto
 | **Platforms** | Windows (ConPTY) | Windows (ConPTY), Linux (PTY), macOS (PTY), Browser/WASM |
 | **Scripts** | Arabic | 8 Perso-Arabic scripts (`ar`, `fa`, `ur`, `ckb`, `ps`, `sd`, `ms-Arab`, `ug`) |
 | **BiDi & Shaping** | Practical Arabic shaper + BiDi proxy | Unicode 18.0.0 UAX #9 BiDi + contextual shaper + VT shadow grid |
-| **Developer APIs** | CLI only | CLI (`cmd/bayan-v2`), Go SDK (`pkg/bidi`, `pkg/shaper`), WASM (`cmd/bayan-wasm`) |
-| **Best for** | Ready-to-download Windows `.zip` / `install.ps1` Arabic CLI | Cross-platform shells, 8-script support, Go SDK embedding, or WASM integration |
+| **Developer APIs** | CLI and importable Go packages (`pkg/bidi`, `pkg/shaper`, `pkg/vt`) | CLI (`cmd/bayan-v2`), Go SDK (`pkg/bidi`, `pkg/shaper`), WASM (`cmd/bayan-wasm`) |
+| **Best for** | Ready-to-download Windows `.zip` / `install.ps1` Arabic CLI | Cross-platform shells, 8-script support, new Go SDK integrations, or WASM integration |
 
 ---
 
@@ -32,19 +32,19 @@ Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto
 go install github.com/Mido191020/bayan-v2/cmd/bayan-v2@latest
 ```
 
-`go install` is available now. Prebuilt static archives (Windows `.zip`, macOS/Linux `.tar.gz`) with SHA-256 checksums and Sigstore bundles are published on the [Releases](https://github.com/Mido191020/bayan-v2/releases) page starting with the next tagged release.
+`go install` is available now. The [v0.2.0 release](https://github.com/Mido191020/bayan-v2/releases/tag/v0.2.0) has no prebuilt binaries. For later [releases](https://github.com/Mido191020/bayan-v2/releases), look for the archive for your platform, `checksums.txt` and its signature bundle, `checksums.txt.sigstore.json`.
 
 ### Run
 
 Wrap any streaming shell, CLI tool, or non-alt-screen AI CLI command:
 
 ```bash
-# Shells & standard tools
+# Shells and commands without an interactive pager
 bayan-v2 pwsh
 bayan-v2 bash
-bayan-v2 git log -n 10
+bayan-v2 git --no-pager log -n 10
 
-# AI coding CLIs (use print/streaming mode; full-screen Alt-Screen TUIs pass through raw)
+# AI coding CLIs (use print/streaming mode; alternate-screen apps skip shaping)
 bayan-v2 claude -p "اشرح هذا الكود بالعربية مع أمثلة"
 
 # Run environment & terminal diagnostics
@@ -104,7 +104,7 @@ func main() {
 - **Bayan CLI (`cmd/bayan-v2`):** Cross-platform PTY/ConPTY proxy with Job Object cleanup on Windows, `DEC 2026` synchronized-output watchdog, and automatic screen-reader detection (`--a11y`).
 - **Go SDK (`pkg/bidi`, `pkg/shaper`):** Pure-Go UAX #9 BiDi engine and 8-script Perso-Arabic contextual shaper.
 - **WebAssembly Engine ([`cmd/bayan-wasm`](cmd/bayan-wasm)):** Frozen `wasip1/wasm` ABI for browser and `@bayan/xterm-rtl-addon` integration.
-- **Security-First Sanitization (`internal/security`):** Strips `OSC 52 ; c ; ?` clipboard probes, `ENQ` (`0x05`), and `CSI 21 t` window-title queries across chunk boundaries (including alt-screen passthrough), and neutralizes Unicode tag smuggling (`U+E0000–U+E007F`) and unbalanced Trojan Source (`CVE-2021-42574`) overrides at EOL.
+- **Security-First Sanitization (`internal/security`):** Strips `OSC 52 ; c ; ?` clipboard probes, `ENQ` (`0x05`), and `CSI 21 t` window-title queries across chunk boundaries (including alt-screen passthrough), and filters Unicode tags (`U+E0000–U+E007F`) and unbalanced directional overrides at end of line on the normal render path. Alternate-screen output uses only the terminal query filter.
 
 ---
 
@@ -145,7 +145,7 @@ internal/        VT parser, shadow grid, barrier isolator, security filter, PTY/
 
 ## License
 
-Bayan v2 is **100% MIT licensed** ([LICENSE](./LICENSE)). The MIT License covers the CLI, Go SDK, and WebAssembly engine. Commercial use is welcome.
+Bayan v2’s CLI, Go SDK and WebAssembly engine are [MIT licensed](./LICENSE). Commercial use is welcome. The [Unicode data files](./cmd/gen-ucd/data/) retain their own copyright and [terms of use](https://www.unicode.org/terms_of_use.html).
 
 ---
 

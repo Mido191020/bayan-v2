@@ -59,6 +59,11 @@ jobs:
           go generate ./...
           git diff --exit-code
 
+      - name: Check PowerShell verifier failure handling
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/verify_all_test.ps1
+
       - name: Run unit, UCD, race, shuffle, vet tests
         shell: bash
         env:

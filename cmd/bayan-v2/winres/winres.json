@@ -2,10 +2,6 @@
   "RT_MANIFEST": {
     "#1": {
       "0409": {
-        "identity": {
-          "name": "Bayan.V2",
-          "version": "0.2.0.0"
-        },
         "description": "Bayan v2 BiDi Terminal Wrapper",
         "minimum-os": "win10",
         "execution-level": "asInvoker",

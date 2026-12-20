@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -12,12 +13,31 @@ import (
 )
 
 var (
-	version = "dev"
-	commit  = "none"
+	version string
+	commit  string
 )
 
-func printHelp() {
+// GoReleaser sets version with -X. A plain go install embeds it in the module info.
+func init() {
+	if version != "" {
+		return
+	}
+	version = "dev"
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		version = info.Main.Version
+	}
+}
+
+func printVersion() {
+	if commit == "" {
+		fmt.Printf("bayan-v2 %s\n", version)
+		return
+	}
 	fmt.Printf("bayan-v2 %s (%s)\n", version, commit)
+}
+
+func printHelp() {
+	printVersion()
 	fmt.Println("Usage: bayan-v2 [flags] <command> [args...]")
 	fmt.Println("       bayan-v2 doctor")
 	fmt.Println("Flags:")
@@ -39,7 +59,7 @@ func run(args []string) int {
 		arg := args[0]
 		switch {
 		case arg == "--version":
-			fmt.Printf("bayan-v2 %s (%s)\n", version, commit)
+			printVersion()
 			return 0
 		case arg == "--help" || arg == "-h":
 			printHelp()
