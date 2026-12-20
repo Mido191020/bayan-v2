@@ -44,6 +44,7 @@ type Grid struct {
 	wraps, altWraps []uint8
 	Scrollback      [][]Cell
 	scrollMarks     []rowMarks
+	scrollLinkBytes []int
 	AltCells        []Cell
 	DirtyRows       []uint64
 	Cols            int
@@ -66,6 +67,7 @@ type Grid struct {
 const (
 	MaxScrollbackBytes     = 64 * 1024 * 1024
 	MaxScrollbackLineBytes = 64 * 1024
+	hyperlinkOverhead      = 48
 )
 
 // MarkDirty marks row as dirty in the DirtyRows bitset.
@@ -294,7 +296,43 @@ func (g *Grid) ScrollUp(n int) {
 	}
 }
 
+// accountRowLinks counts distinct OSC 8 hyperlink bytes (URI + ID + overhead)
+// in row and clears links that would push rowBytes past MaxScrollbackLineBytes.
+func accountRowLinks(row []Cell, baseBytes int) int {
+	var zero unique.Handle[Hyperlink]
+	emptyLink := unique.Make(Hyperlink{})
+	var seen map[unique.Handle[Hyperlink]]struct{}
+	linkBytes := 0
+	for i := range row {
+		h := row[i].Link
+		if h == zero || h == emptyLink {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[unique.Handle[Hyperlink]]struct{})
+		}
+		if _, ok := seen[h]; ok {
+			continue
+		}
+		link := h.Value()
+		if link.URI == "" && link.ID == "" {
+			continue
+		}
+		cost := len(link.URI) + len(link.ID) + hyperlinkOverhead
+		if baseBytes+linkBytes+cost > MaxScrollbackLineBytes {
+			row[i].Link = emptyLink
+			continue
+		}
+		seen[h] = struct{}{}
+		linkBytes += cost
+	}
+	return linkBytes
+}
+
 func (g *Grid) saveTopRow() {
+	if g.MaxScroll <= 0 {
+		return
+	}
 	const cellSize = 24
 	size := min(g.Cols, MaxScrollbackLineBytes/cellSize)
 	var rowCopy []Cell
@@ -311,23 +349,24 @@ func (g *Grid) saveTopRow() {
 		delete(marks, x)
 		size = x
 	}
+	rowCopy = make([]Cell, size)
+	copy(rowCopy, g.Cells[:size])
+	linkBytes := accountRowLinks(rowCopy, rowBytes)
+	rowBytes += linkBytes
 	for len(g.Scrollback) > 0 && (len(g.Scrollback) >= g.MaxScroll || g.ScrollbackBytes+rowBytes > MaxScrollbackBytes) {
-		g.ScrollbackBytes -= len(g.Scrollback[0])*cellSize + g.scrollMarks[0].bytes()
+		g.ScrollbackBytes -= len(g.Scrollback[0])*cellSize + g.scrollMarks[0].bytes() + g.scrollLinkBytes[0]
 		g.scrollMarks[0] = nil
 		g.scrollMarks = g.scrollMarks[1:]
+		g.scrollLinkBytes = g.scrollLinkBytes[1:]
 		if g.ScrollbackBytes < 0 {
 			g.ScrollbackBytes = 0
 		}
-		rowCopy = g.Scrollback[0]
 		g.Scrollback[0] = nil
 		g.Scrollback = g.Scrollback[1:]
 	}
-	if cap(rowCopy) != size {
-		rowCopy = make([]Cell, size)
-	}
-	copy(rowCopy[:size], g.Cells[:size])
-	g.Scrollback = append(g.Scrollback, rowCopy[:size])
+	g.Scrollback = append(g.Scrollback, rowCopy)
 	g.scrollMarks = append(g.scrollMarks, marks)
+	g.scrollLinkBytes = append(g.scrollLinkBytes, linkBytes)
 	g.ScrollbackBytes += rowBytes
 }
 
@@ -462,6 +501,8 @@ func (g *Grid) EraseInDisplay(mode int) {
 		}
 		if mode == 3 {
 			g.scrollMarks = nil
+			g.scrollLinkBytes = nil
+			clear(g.Scrollback)
 			g.Scrollback = g.Scrollback[:0]
 			g.ScrollbackBytes = 0
 		}
@@ -523,6 +564,8 @@ func (g *Grid) Reset() {
 	g.LeftMargin = 0
 	g.RightMargin = g.Cols - 1
 	g.scrollMarks = nil
+	g.scrollLinkBytes = nil
+	clear(g.Scrollback)
 	g.Scrollback = g.Scrollback[:0]
 	g.ScrollbackBytes = 0
 	for r := 0; r < g.Rows; r++ {

@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderLineControls(t *testing.T) {
@@ -78,5 +79,40 @@ func TestSanitizeEscapes(t *testing.T) {
 	const title = "\x1b]0;М\u061c\x9c"
 	if got := renderLine(title, 0, preserve|sanitize); got != title {
 		t.Errorf("UTF-8 split %q", got)
+	}
+}
+
+func TestRenderLineLinearSGRAndNSM(t *testing.T) {
+	const safe = sanitize | preserve
+	const maxElapsed = 50 * time.Millisecond
+
+	for _, tc := range []struct {
+		name  string
+		in    string
+		flags uint32
+		want  int // -1 skips exact length check
+	}{
+		{"SGR40k", strings.Repeat("\x1b[m", 40000), safe, 120000},
+		{"SGR31_20k", strings.Repeat("\x1b[31m", 20000), safe, 100000},
+		{"NSM40k_unsanitized", strings.Repeat("\u0300", 40000), 2, 16 * len("\u0300")},
+		{"NSM40k_sanitized", strings.Repeat("\u0300", 40000), 2 | sanitize, 16 * len("\u0300")},
+	} {
+		start := time.Now()
+		got := renderLine(tc.in, 80, tc.flags)
+		elapsed := time.Since(start)
+		if tc.want >= 0 && len(got) != tc.want {
+			t.Errorf("%s: len(got)=%d, want %d", tc.name, len(got), tc.want)
+		}
+		if elapsed > maxElapsed {
+			t.Errorf("%s: elapsed=%v exceeds %v budget", tc.name, elapsed, maxElapsed)
+		}
+	}
+}
+
+func TestRenderLineInterleavedNSMCapped(t *testing.T) {
+	in := strings.Repeat("\u0300\x1b[m", 40000)
+	out := renderLine(in, 80, sanitize|preserve)
+	if n := len([]rune(strings.ReplaceAll(out, "\x1b[m", ""))); n != 16 {
+		t.Fatalf("expected 16 combining marks across interleaved SGR runs, got %d", n)
 	}
 }

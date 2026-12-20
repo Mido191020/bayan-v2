@@ -9,6 +9,7 @@ import (
 	"github.com/Mido191020/bayan-v2/internal/isolate"
 	"github.com/Mido191020/bayan-v2/internal/security"
 	"github.com/Mido191020/bayan-v2/internal/shaper"
+	"github.com/Mido191020/bayan-v2/internal/ucd"
 	"github.com/Mido191020/bayan-v2/internal/width"
 )
 
@@ -27,6 +28,8 @@ func renderLine(line string, cols, flags uint32) string {
 		return line
 	}
 	var out strings.Builder
+	out.Grow(len(line))
+	var comb int
 	var shape shaper.Scratch
 	var reorder bidi.Scratch
 	var budget bidi.IsolateBudget
@@ -39,7 +42,8 @@ func renderLine(line string, cols, flags uint32) string {
 		}
 		if flags&passthrough != 0 {
 			out.WriteString(text)
-		} else {
+		} else if text != "" && !clipped {
+			text = capCombining(text, &comb)
 			cells, clipped = writeRun(&out, text, flags, &shape, &reorder, &budget, cells, int64(cols), clipped)
 		}
 		if len(seq) > 0 && flags&(preserve|passthrough) != 0 && (flags&sanitize == 0 || !unsafeQuery(seq[1:])) {
@@ -251,4 +255,37 @@ func oscLength(s string) int {
 		}
 	}
 	return len(s)
+}
+
+// capCombining enforces security.MaxCombining consecutive NSM marks across
+// escape-divided text runs at the WASM boundary.
+func capCombining(s string, comb *int) string {
+	ascii := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		*comb = 0
+		return s
+	}
+	runes := []rune(s)
+	out := runes[:0]
+	for _, r := range runes {
+		if ucd.LookupBidi(r) == ucd.BidiNSM {
+			*comb++
+			if *comb > security.MaxCombining {
+				continue
+			}
+		} else {
+			*comb = 0
+		}
+		out = append(out, r)
+	}
+	if len(out) == len(runes) {
+		return s
+	}
+	return string(out)
 }
