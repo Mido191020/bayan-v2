@@ -32,11 +32,12 @@ func renderLine(line string, cols, flags uint32) string {
 	var reorder bidi.Scratch
 	var budget bidi.IsolateBudget
 	var cells int64
+	var comb int
 	clipped := false
 	for len(line) > 0 {
 		text, rest, esc := strings.Cut(line, "\x1b")
 		if text != "" && !clipped {
-			cells, clipped = writeTextRun(&out, text, flags, &shape, &reorder, &budget, cells, int64(cols))
+			cells, clipped = writeTextRun(&out, text, flags, &shape, &reorder, &budget, cells, int64(cols), &comb)
 		}
 		if !esc {
 			break
@@ -51,12 +52,11 @@ func renderLine(line string, cols, flags uint32) string {
 	return out.String()
 }
 
-func writeTextRun(out *strings.Builder, text string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch, budget *bidi.IsolateBudget, cells, cols int64) (int64, bool) {
+func writeTextRun(out *strings.Builder, text string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch, budget *bidi.IsolateBudget, cells, cols int64, comb *int) (int64, bool) {
 	if flags&sanitize != 0 {
 		text = string(security.SanitizeControlRunes(security.SanitizeRunes([]rune(text), nil), nil))
-	} else {
-		text = capCombining(text)
 	}
+	text = capCombining(text, comb)
 	parts := []string{text}
 	if flags&barriers != 0 {
 		parts = isolate.SplitBarriers(text)
@@ -72,23 +72,30 @@ func writeTextRun(out *strings.Builder, text string, flags uint32, shape *shaper
 	return cells, clipped
 }
 
-// capCombining enforces security.MaxCombining consecutive NSM marks at the WASM
-// boundary even when the caller omits the sanitize flag.
-func capCombining(s string) string {
-	if len(s) <= security.MaxCombining*2 {
+// capCombining enforces security.MaxCombining consecutive NSM marks across
+// escape-divided text runs at the WASM boundary.
+func capCombining(s string, comb *int) string {
+	ascii := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		*comb = 0
 		return s
 	}
 	runes := []rune(s)
 	out := runes[:0]
-	comb := 0
 	for _, r := range runes {
 		if ucd.LookupBidi(r) == ucd.BidiNSM {
-			comb++
-			if comb > security.MaxCombining {
+			*comb++
+			if *comb > security.MaxCombining {
 				continue
 			}
 		} else {
-			comb = 0
+			*comb = 0
 		}
 		out = append(out, r)
 	}

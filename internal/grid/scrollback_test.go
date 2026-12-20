@@ -68,3 +68,13 @@ func TestScrollbackHyperlinkBudget(t *testing.T) {
 		t.Fatalf("EraseInDisplay(3) left ScrollbackBytes=%d len(scrollLinkBytes)=%d", g.ScrollbackBytes, len(g.scrollLinkBytes))
 	}
 }
+
+func TestScrollbackMaxScrollZero(t *testing.T) {
+	g := New(10, 4)
+	g.MaxScroll = 0
+	g.ScrollUp(1)
+	g.ScrollUp(1)
+	if len(g.Scrollback) != 0 || g.ScrollbackBytes != 0 {
+		t.Fatalf("MaxScroll=0 retained %d row(s), ScrollbackBytes=%d", len(g.Scrollback), g.ScrollbackBytes)
+	}
+}

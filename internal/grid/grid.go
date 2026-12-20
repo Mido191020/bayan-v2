@@ -330,6 +330,9 @@ func accountRowLinks(row []Cell, baseBytes int) int {
 }
 
 func (g *Grid) saveTopRow() {
+	if g.MaxScroll <= 0 {
+		return
+	}
 	const cellSize = 24
 	size := min(g.Cols, MaxScrollbackLineBytes/cellSize)
 	var rowCopy []Cell

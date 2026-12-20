@@ -64,3 +64,11 @@ func TestRenderLineLinearSGRAndNSM(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderLineInterleavedNSMCapped(t *testing.T) {
+	in := strings.Repeat("\u0300\x1b[m", 40000)
+	out := renderLine(in, 80, sanitize|preserve)
+	if n := len([]rune(strings.ReplaceAll(out, "\x1b[m", ""))); n != 16 {
+		t.Fatalf("expected 16 combining marks across interleaved SGR runs, got %d", n)
+	}
+}
