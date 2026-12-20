@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -61,6 +63,21 @@ type conptySession struct {
 	draining    bool
 }
 
+// resolveExecutable resolves cmd via exec.LookPath (which rejects implicit CWD
+// matches with exec.ErrDot in Go 1.19+) and returns an absolute path suitable
+// for Win32 CreateProcess lpApplicationName.
+func resolveExecutable(cmd string) (string, error) {
+	resolved, err := exec.LookPath(cmd)
+	if err != nil {
+		return "", fmt.Errorf("conpty: resolve %q: %w", cmd, err)
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return "", fmt.Errorf("conpty: abs %q: %w", resolved, err)
+	}
+	return abs, nil
+}
+
 func environmentBlock(env []string) ([]uint16, error) {
 	if len(env) == 0 {
 		return nil, nil
@@ -89,6 +106,14 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 		return nil, errors.New("conpty: empty command")
 	}
 	envBlock, err := environmentBlock(cfg.Env)
+	if err != nil {
+		return nil, err
+	}
+	appPath, err := resolveExecutable(cfg.Command)
+	if err != nil {
+		return nil, err
+	}
+	appNamePtr, err := windows.UTF16PtrFromString(appPath)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +190,7 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 	}
 
 	var cmdParts []string
-	cmdParts = append(cmdParts, QuoteCmdArg(cfg.Command))
+	cmdParts = append(cmdParts, QuoteCmdArg(appPath))
 	for _, a := range cfg.Args {
 		cmdParts = append(cmdParts, QuoteCmdArg(a))
 	}
@@ -191,7 +216,7 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 		flags |= windows.CREATE_UNICODE_ENVIRONMENT
 		env = &envBlock[0]
 	}
-	err = windows.CreateProcess(nil, cmdLinePtr, nil, nil, false, flags, env, nil, &siEx.StartupInfo, &pi)
+	err = windows.CreateProcess(appNamePtr, cmdLinePtr, nil, nil, false, flags, env, nil, &siEx.StartupInfo, &pi)
 	runtime.KeepAlive(envBlock)
 	if err != nil {
 		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))

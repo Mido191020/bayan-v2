@@ -3,6 +3,7 @@
 package bidi
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,5 +49,20 @@ func TestAllocsBidiMixedArabic(t *testing.T) {
 	})
 	if allocs > 0 {
 		t.Fatalf("expected 0 allocs/op on mixed Arabic/LTR BiDi, got %v", allocs)
+	}
+}
+
+func TestLatencyBidiTrailingNSM(t *testing.T) {
+	in := []rune(strings.Repeat("\u0300", 40000))
+	var budget IsolateBudget
+	var scr Scratch
+	start := time.Now()
+	vis, _ := budget.Reorder(in, DirRTL, &scr)
+	elapsed := time.Since(start)
+	if len(vis) != len(in) {
+		t.Fatalf("len(vis)=%d, want %d", len(vis), len(in))
+	}
+	if elapsed > 50*time.Millisecond {
+		t.Fatalf("Reorder(40k trailing NSM) elapsed=%v, want <= 50ms", elapsed)
 	}
 }
