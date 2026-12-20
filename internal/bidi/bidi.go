@@ -838,15 +838,17 @@ func preserveClusters(runes []rune, order []int) {
 			for j < len(order) && ucd.LookupBidi(runes[order[j]]) == ucd.BidiNSM {
 				j++
 			}
-			if j < len(order) {
-				// order[i..j-1] are marks, order[j] is base -> [base, marks...]
-				base := order[j]
-				copy(order[i+1:j+1], order[i:j])
-				order[i] = base
-				reverseOrder(order[i+1 : j+1])
-				i = j + 1
-				continue
+			if j >= len(order) {
+				// Trailing NSM suffix has no following base character; stop in O(N).
+				break
 			}
+			// order[i..j-1] are marks, order[j] is base -> [base, marks...]
+			base := order[j]
+			copy(order[i+1:j+1], order[i:j])
+			order[i] = base
+			reverseOrder(order[i+1 : j+1])
+			i = j + 1
+			continue
 		}
 		i++
 	}

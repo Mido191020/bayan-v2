@@ -8,6 +8,7 @@ import (
 	"github.com/Mido191020/bayan-v2/internal/isolate"
 	"github.com/Mido191020/bayan-v2/internal/security"
 	"github.com/Mido191020/bayan-v2/internal/shaper"
+	"github.com/Mido191020/bayan-v2/internal/ucd"
 	"github.com/Mido191020/bayan-v2/internal/width"
 )
 
@@ -26,6 +27,7 @@ func renderLine(line string, cols, flags uint32) string {
 		return line
 	}
 	var out strings.Builder
+	out.Grow(len(line))
 	var shape shaper.Scratch
 	var reorder bidi.Scratch
 	var budget bidi.IsolateBudget
@@ -33,19 +35,8 @@ func renderLine(line string, cols, flags uint32) string {
 	clipped := false
 	for len(line) > 0 {
 		text, rest, esc := strings.Cut(line, "\x1b")
-		if flags&sanitize != 0 {
-			text = string(security.SanitizeControlRunes(security.SanitizeRunes([]rune(text), nil), nil))
-		}
-		parts := []string{text}
-		if flags&barriers != 0 {
-			parts = isolate.SplitBarriers(text)
-		}
-		for _, part := range parts {
-			if clipped {
-				break
-			}
-			visual := visualRun(part, flags, &shape, &reorder, &budget)
-			cells, clipped = writeClusters(&out, visual, cells, int64(cols))
+		if text != "" && !clipped {
+			cells, clipped = writeTextRun(&out, text, flags, &shape, &reorder, &budget, cells, int64(cols))
 		}
 		if !esc {
 			break
@@ -58,6 +49,53 @@ func renderLine(line string, cols, flags uint32) string {
 		line = rest[n:]
 	}
 	return out.String()
+}
+
+func writeTextRun(out *strings.Builder, text string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch, budget *bidi.IsolateBudget, cells, cols int64) (int64, bool) {
+	if flags&sanitize != 0 {
+		text = string(security.SanitizeControlRunes(security.SanitizeRunes([]rune(text), nil), nil))
+	} else {
+		text = capCombining(text)
+	}
+	parts := []string{text}
+	if flags&barriers != 0 {
+		parts = isolate.SplitBarriers(text)
+	}
+	clipped := false
+	for _, part := range parts {
+		if clipped {
+			break
+		}
+		visual := visualRun(part, flags, shape, reorder, budget)
+		cells, clipped = writeClusters(out, visual, cells, cols)
+	}
+	return cells, clipped
+}
+
+// capCombining enforces security.MaxCombining consecutive NSM marks at the WASM
+// boundary even when the caller omits the sanitize flag.
+func capCombining(s string) string {
+	if len(s) <= security.MaxCombining*2 {
+		return s
+	}
+	runes := []rune(s)
+	out := runes[:0]
+	comb := 0
+	for _, r := range runes {
+		if ucd.LookupBidi(r) == ucd.BidiNSM {
+			comb++
+			if comb > security.MaxCombining {
+				continue
+			}
+		} else {
+			comb = 0
+		}
+		out = append(out, r)
+	}
+	if len(out) == len(runes) {
+		return s
+	}
+	return string(out)
 }
 
 func visualRun(part string, flags uint32, shape *shaper.Scratch, reorder *bidi.Scratch, budget *bidi.IsolateBudget) string {

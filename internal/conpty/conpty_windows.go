@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -60,10 +62,33 @@ type conptySession struct {
 	draining    bool
 }
 
+// resolveExecutable resolves cmd via exec.LookPath (which rejects implicit CWD
+// matches with exec.ErrDot in Go 1.19+) and returns an absolute path suitable
+// for Win32 CreateProcess lpApplicationName.
+func resolveExecutable(cmd string) (string, error) {
+	resolved, err := exec.LookPath(cmd)
+	if err != nil {
+		return "", fmt.Errorf("conpty: resolve %q: %w", cmd, err)
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return "", fmt.Errorf("conpty: abs %q: %w", resolved, err)
+	}
+	return abs, nil
+}
+
 // Start launches cfg.Command attached to a Windows ConPTY pseudo-console.
 func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 	if cfg.Command == "" {
 		return nil, errors.New("conpty: empty command")
+	}
+	appPath, err := resolveExecutable(cfg.Command)
+	if err != nil {
+		return nil, err
+	}
+	appNamePtr, err := windows.UTF16PtrFromString(appPath)
+	if err != nil {
+		return nil, err
 	}
 	_, _, _ = procSetDefaultDllDirectories.Call(uintptr(loadLibrarySearchSystem32))
 
@@ -126,7 +151,7 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 	}
 
 	var cmdParts []string
-	cmdParts = append(cmdParts, QuoteCmdArg(cfg.Command))
+	cmdParts = append(cmdParts, QuoteCmdArg(appPath))
 	for _, a := range cfg.Args {
 		cmdParts = append(cmdParts, QuoteCmdArg(a))
 	}
@@ -147,7 +172,7 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 
 	var pi windows.ProcessInformation
 	flags := uint32(extendedStartupinfoPresent | createSuspended)
-	if err := windows.CreateProcess(nil, cmdLinePtr, nil, nil, false, flags, nil, nil, &siEx.StartupInfo, &pi); err != nil {
+	if err := windows.CreateProcess(appNamePtr, cmdLinePtr, nil, nil, false, flags, nil, nil, &siEx.StartupInfo, &pi); err != nil {
 		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
 		_ = windows.CloseHandle(inWrite)
 		_ = windows.CloseHandle(outRead)

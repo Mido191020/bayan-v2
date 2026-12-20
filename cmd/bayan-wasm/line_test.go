@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenderLineControls(t *testing.T) {
@@ -33,6 +34,33 @@ func TestIsolatesAcrossRuns(t *testing.T) {
 		want := strings.Repeat("א A"+sep, 32) + strings.Repeat("A א"+sep, 8)
 		if got := renderLine(in, 0, preserve|barriers); got != want {
 			t.Errorf("separator %q: got %q, want %q", sep, got, want)
+		}
+	}
+}
+
+func TestRenderLineLinearSGRAndNSM(t *testing.T) {
+	const safe = sanitize | preserve
+	const maxElapsed = 50 * time.Millisecond
+
+	for _, tc := range []struct {
+		name  string
+		in    string
+		flags uint32
+		want  int // -1 skips exact length check
+	}{
+		{"SGR40k", strings.Repeat("\x1b[m", 40000), safe, 120000},
+		{"SGR31_20k", strings.Repeat("\x1b[31m", 20000), safe, 100000},
+		{"NSM40k_unsanitized", strings.Repeat("\u0300", 40000), 2, 16 * len("\u0300")},
+		{"NSM40k_sanitized", strings.Repeat("\u0300", 40000), 2 | sanitize, 16 * len("\u0300")},
+	} {
+		start := time.Now()
+		got := renderLine(tc.in, 80, tc.flags)
+		elapsed := time.Since(start)
+		if tc.want >= 0 && len(got) != tc.want {
+			t.Errorf("%s: len(got)=%d, want %d", tc.name, len(got), tc.want)
+		}
+		if elapsed > maxElapsed {
+			t.Errorf("%s: elapsed=%v exceeds %v budget", tc.name, elapsed, maxElapsed)
 		}
 	}
 }
