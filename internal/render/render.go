@@ -36,6 +36,8 @@ type Renderer struct {
 	OnSyncEnd      func()
 	rowBuf         []rune
 	fenceBuf       []rune
+	fenceRows      []bool
+	prevFenceRows  []bool
 	columns        []int
 	ctrlBuf        []rune
 	sanBuf         []rune
@@ -200,6 +202,7 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		dst = appendOSC8(dst, grid.Hyperlink{})
 		g.CloseLink = false
 	}
+	r.computeFenceRows(g)
 	for y := 0; y < g.Rows; y++ {
 		// Editing the paragraph head can change the base direction of every continuation.
 		if !g.IsDirty(y) && !g.IsDirty(g.ParagraphStart(y)) {
@@ -212,9 +215,8 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		if !r.prepareRow(g, y) {
 			continue
 		}
-		inFence := r.rowInFence(g, y)
 		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
-		if r.A11yMode || r.ExplicitBypass || inFence || bidi.IsASCIIRunes(r.sanBuf) {
+		if r.A11yMode || r.ExplicitBypass || r.fenceRows[y] || bidi.IsASCIIRunes(r.sanBuf) {
 			for x, ch := range r.sanBuf {
 				dst = state.appendRune(dst, row, r.columns, x, ch)
 			}
@@ -242,17 +244,36 @@ func (r *Renderer) prepareRow(g *grid.Grid, y int) bool {
 	return true
 }
 
-// rowInFence computes Markdown code-fence state idempotently from the current
-// grid snapshot up to row y so dirty redraws and ED2 never desync InFence.
-func (r *Renderer) rowInFence(g *grid.Grid, y int) bool {
+// computeFenceRows computes Markdown code-fence state in one O(Rows) top-down
+// pass and marks any row whose fence membership changed dirty so clean rows
+// below a toggled fence are re-rendered immediately.
+func (r *Renderer) computeFenceRows(g *grid.Grid) {
+	if cap(r.fenceRows) < g.Rows {
+		r.fenceRows = make([]bool, g.Rows)
+	} else {
+		r.fenceRows = r.fenceRows[:g.Rows]
+	}
+	hadPrev := len(r.prevFenceRows) == g.Rows
+	if !hadPrev {
+		if cap(r.prevFenceRows) < g.Rows {
+			r.prevFenceRows = make([]bool, g.Rows)
+		} else {
+			r.prevFenceRows = r.prevFenceRows[:g.Rows]
+			clear(r.prevFenceRows)
+		}
+	}
 	var iso isolate.Isolator
-	for row := 0; row <= y; row++ {
+	for row := 0; row < g.Rows; row++ {
+		r.fenceRows[row] = iso.InFence
 		r.fenceBuf = g.RowRunes(row, r.fenceBuf)
 		if isFenceRunes(r.fenceBuf) {
 			_ = iso.ProcessLine(string(r.fenceBuf))
 		}
+		if hadPrev && r.fenceRows[row] != r.prevFenceRows[row] {
+			g.MarkDirty(row)
+		}
+		r.prevFenceRows[row] = r.fenceRows[row]
 	}
-	return iso.InFence
 }
 
 type ansiState struct {

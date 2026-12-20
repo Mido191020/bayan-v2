@@ -86,10 +86,12 @@ func ValidateOSC8URI(uri string) bool {
 			return false
 		}
 	}
-	return strings.HasPrefix(uri, "https://") ||
-		strings.HasPrefix(uri, "http://") ||
-		strings.HasPrefix(uri, "file://") ||
-		strings.HasPrefix(uri, "mailto:")
+	for _, prefix := range []string{"https://", "http://", "file://", "mailto:"} {
+		if after, ok := strings.CutPrefix(uri, prefix); ok {
+			return after != ""
+		}
+	}
+	return false
 }
 
 // ValidateOSC8ID rejects bytes that could delimit parameters or inject controls.

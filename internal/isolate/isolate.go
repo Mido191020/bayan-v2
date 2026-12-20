@@ -30,7 +30,7 @@ func (iso *Isolator) ProcessLine(line string) string {
 			iso.InFence = true
 			iso.FenceChar = ch
 			iso.FenceLen = uint32(n)
-		} else if iso.FenceChar == ch && uint32(n) >= iso.FenceLen {
+		} else if iso.FenceChar == ch && uint32(n) >= iso.FenceLen && strings.TrimSpace(trimmed[n:]) == "" {
 			iso.InFence = false
 			iso.FenceChar = 0
 			iso.FenceLen = 0

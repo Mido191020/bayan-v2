@@ -16,18 +16,19 @@ func TestAuditBatch4_RenderFenceIdempotentAndED2(t *testing.T) {
 
 	var r Renderer
 	_ = r.RenderANSI(g, nil)
-	if !r.rowInFence(g, 1) {
+	if !r.fenceRows[1] {
 		t.Fatalf("expected row 1 to be inside fence after row 0")
 	}
 	// Redrawing row 0 must be idempotent
 	g.MarkDirty(0)
 	_ = r.RenderANSI(g, nil)
-	if !r.rowInFence(g, 1) {
+	if !r.fenceRows[1] {
 		t.Fatalf("E-5: redrawing dirty fence row toggled fence state off")
 	}
-	// ED2 must clear fence state immediately
+	// ED2 must clear fence state immediately and re-render rows below
 	g.EraseInDisplay(2)
-	if r.rowInFence(g, 1) {
+	_ = r.RenderANSI(g, nil)
+	if r.fenceRows[1] {
 		t.Fatalf("E-5: fence state remained active after EraseInDisplay(2)")
 	}
 }
