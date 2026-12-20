@@ -143,12 +143,20 @@ func unsafeQuery(seq string) bool {
 				return true
 			}
 		}
-		op, _, _ := strings.Cut(seq[1:len(seq)-1], ";")
+		op := seq[1 : len(seq)-1]
+		for i, c := range op {
+			if c < '0' || c > '9' {
+				op = op[:i]
+				break
+			}
+		}
 		return last == 't' && strings.TrimLeft(op, "0") == "21"
 	case ']':
 		return !safeOSC(seq[1:])
+	case '7', '8', 'M':
+		return len(seq) != 1
 	}
-	return false
+	return true
 }
 
 func safeOSC(seq string) bool {
@@ -172,10 +180,10 @@ func safeOSC(seq string) bool {
 			return false
 		}
 	}
-	op, body, ok := strings.Cut(seq, ";")
+	op, body, _ := strings.Cut(seq, ";")
 	switch strings.TrimLeft(op, "0") {
 	case "52":
-		return ok && strings.Contains(body, ";") && !strings.Contains(body, "?")
+		return false
 	case "8":
 		return safeHyperlink(body)
 	}
