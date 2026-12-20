@@ -22,7 +22,7 @@ type tortureFixture struct {
 }
 
 func TestParityTorture100(t *testing.T) {
-	raw, err := os.ReadFile("../../testdata/torture_100.json")
+	raw, err := os.ReadFile("testdata/torture_100.json")
 	if err != nil {
 		t.Fatalf("read torture_100.json: %v", err)
 	}

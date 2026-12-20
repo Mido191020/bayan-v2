@@ -1,7 +1,7 @@
 # 00 — Arc42 System Architecture Overview (Bayan v2)
 
 > **Status:** Phase 1 Architecture Baseline (`feat/m0-architecture-and-infra`)
-> **Precedence:** Locked Baseline Resolutions (`AGY_PLAN.md`) > `BAYAN_CONFLICT_LEDGER.md` (`C01–C32`) > `01_TRAPS_AND_BANS_CANONICAL.md` > `04–06_SPEC` > Generic Best Practice.
+> See the [architecture decisions](../adr/) for the design constraints.
 > **Normative Language:** Key words `MUST`, `MUST NOT`, `SHALL`, `SHOULD`, and `MAY` are to be interpreted as described in RFC 2119.
 
 ---
@@ -47,7 +47,7 @@ Bayan v2 is a clean-room, zero-runtime-dependency Go (`1.24`, `CGO_ENABLED=0`) b
 
 Bayan v2 operates as a local OS process wrapping a child CLI over a kernel pseudo-terminal (`ConPTY` on Windows `>= 10.0.17763`, `/dev/ptmx` on Linux/macOS/BSD). When `!isatty(stdout)`, `TERM=dumb`, `BAYAN_ACTIVE=1`, or `CI=true`, Bayan v2 MUST bypass wrapping via direct `exec` and propagate the exact child exit code.
 
-*(See [01_SYSTEM_DESIGN.md](file:///C:/dev/bayan-v2/docs/architecture/01_SYSTEM_DESIGN.md) for C4 Level 1–3 diagrams.)*
+*(See [01_SYSTEM_DESIGN.md](01_SYSTEM_DESIGN.md) for C4 Level 1–3 diagrams.)*
 
 ---
 
@@ -69,7 +69,7 @@ Bayan v2 operates as a local OS process wrapping a child CLI over a kernel pseud
 - **L3:** `internal/pty`, `internal/conpty`, `internal/a11y`
 - **L4:** `internal/engine`, `internal/parity`, `cmd/bayan-v2`
 
-*(See [02_PACKAGE_DAG_AND_CONTRACTS.md](file:///C:/dev/bayan-v2/docs/architecture/02_PACKAGE_DAG_AND_CONTRACTS.md) for all 14+ Component Design Cards.)*
+*(See [02_PACKAGE_DAG_AND_CONTRACTS.md](02_PACKAGE_DAG_AND_CONTRACTS.md) for all 14+ Component Design Cards.)*
 
 ---
 
@@ -79,7 +79,7 @@ Bayan v2 operates as a local OS process wrapping a child CLI over a kernel pseud
 - **Interactive Input:** `G1` reads host stdin (`ReadConsoleInputW` 128-record batch on Win32; raw `termios` on Unix) at `< 1 ms` latency, intercepts `Ctrl+Y` (logical clipboard) and `Ctrl+Alt+B/D/F/H`, and forwards all other bytes verbatim.
 - **Teardown:** `G3` handles `SIGWINCH`/`WINDOW_BUFFER_SIZE_EVENT` (`20 ms` debounce), `CTRL_CLOSE_EVENT`/`SIGHUP`/`SIGTERM`, and ConPTY 4-step drain + `CancelIoEx` `5 s` watchdog.
 
-*(See [03_CONCURRENCY_AND_LIFECYCLE.md](file:///C:/dev/bayan-v2/docs/architecture/03_CONCURRENCY_AND_LIFECYCLE.md).)*
+*(See [03_CONCURRENCY_AND_LIFECYCLE.md](03_CONCURRENCY_AND_LIFECYCLE.md).)*
 
 ---
 
@@ -101,13 +101,13 @@ Bayan v2 operates as a local OS process wrapping a child CLI over a kernel pseud
 
 ## 9. Architectural Decisions
 
-Recorded in [docs/adr/ADR-001.md](file:///C:/dev/bayan-v2/docs/adr/ADR-001.md) through [ADR-006.md](file:///C:/dev/bayan-v2/docs/adr/ADR-006.md), each with a weighted Pugh Matrix (`-1`, `0`, `+1`).
+Recorded in [docs/adr/ADR-001.md](../adr/ADR-001.md) through [ADR-006.md](../adr/ADR-006.md), each with a weighted Pugh Matrix (`-1`, `0`, `+1`).
 
 ---
 
 ## 10. Quality Requirements
 
-All quality requirements are formalized as ATAM 6-Tuples in [01_SYSTEM_DESIGN.md](file:///C:/dev/bayan-v2/docs/architecture/01_SYSTEM_DESIGN.md) and compiled into executable CI gates in `.github/workflows/ci.yml`.
+All quality requirements are formalized as ATAM 6-Tuples in [01_SYSTEM_DESIGN.md](01_SYSTEM_DESIGN.md) and compiled into executable CI gates in `.github/workflows/ci.yml`.
 
 ---
 
