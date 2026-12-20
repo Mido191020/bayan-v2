@@ -49,10 +49,25 @@ func run(args []string) int {
 			args = args[1:]
 		case strings.HasPrefix(arg, "--dir="):
 			dir = strings.TrimPrefix(arg, "--dir=")
+			if dir != "auto" && dir != "ltr" && dir != "rtl" {
+				fmt.Fprintf(os.Stderr, "invalid --dir value %q (expected auto, ltr, or rtl)\n", dir)
+				return 1
+			}
 			args = args[1:]
-		case arg == "--dir" && len(args) > 1:
+		case arg == "--dir":
+			if len(args) < 2 {
+				fmt.Fprintln(os.Stderr, "missing value for --dir (expected auto, ltr, or rtl)")
+				return 1
+			}
 			dir = args[1]
+			if dir != "auto" && dir != "ltr" && dir != "rtl" {
+				fmt.Fprintf(os.Stderr, "invalid --dir value %q (expected auto, ltr, or rtl)\n", dir)
+				return 1
+			}
 			args = args[2:]
+		case arg == "--":
+			args = args[1:]
+			goto run
 		case arg == "doctor":
 			b, err := engine.MarshalDoctorJSON(version)
 			if err != nil {

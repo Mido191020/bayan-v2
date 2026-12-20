@@ -69,8 +69,8 @@ func Clusters(s string) iter.Seq[Cluster] {
 
 func firstCluster(s string) Cluster {
 	r, i := utf8.DecodeRuneInString(s)
-	// GB3-4: CR x LF, otherwise break after a control.
-	if r < 0x20 || r == 0x7F {
+	// GB3-4: CR x LF, otherwise break after a control (C0, DEL, or C1).
+	if r < 0x20 || (r >= 0x7F && r <= 0x9F) {
 		if r == '\r' && i < len(s) && s[i] == '\n' {
 			i++
 		}
@@ -84,7 +84,7 @@ func firstCluster(s string) Cluster {
 			i += size
 			w = 2
 		}
-		return Cluster{Text: s[:i], Width: w}
+		return extendCluster(s, i, w, r)
 	}
 	if isHangulL(r) || isHangulLV(r) || isHangulLVT(r) || isHangulV(r) {
 		prev := r
