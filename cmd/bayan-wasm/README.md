@@ -29,9 +29,9 @@ Zero-length buffers permit null pointers. A zero column limit disables clipping.
 | 0–1 | 0 auto, 1 left-to-right, 2 right-to-left, 3 invalid |
 | 2 | Emit logical text with presentation forms expanded for accessibility |
 | 3 | Apply Bayan control filtering and Unicode spoofing guards to text |
-| 4 | Return the original line unchanged, overriding all processing and clipping |
+| 4 | Bypass shaping, reordering and clipping. Bit 3 still enables sanitization |
 | 5 | Reorder segments independently across table and spacing barriers |
-| 6 | Retain CSI and OSC sequences verbatim, including style resets after clipping |
+| 6 | Retain escapes after clipping. Bit 3 filters unsafe queries and hyperlinks |
 
 Higher bits are reserved. CSI and OSC delimit independent text runs even when
 stripped. Only use passthrough and escape preservation with trusted control
