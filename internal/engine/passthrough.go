@@ -27,16 +27,39 @@ type PassthroughSanitizer struct {
 	buf             []byte
 	out             []byte
 	state           int
-	discardPrevByte byte
-	groundPrevByte  byte
+	groundUTF8Need  uint8
+	oscUTF8Need     uint8
+	discardUTF8Need uint8
 }
 
 // Reset clears any buffered partial escape sequence.
 func (s *PassthroughSanitizer) Reset() {
 	s.state = ptGround
 	s.buf = s.buf[:0]
-	s.discardPrevByte = 0
-	s.groundPrevByte = 0
+	s.groundUTF8Need = 0
+	s.oscUTF8Need = 0
+	s.discardUTF8Need = 0
+}
+
+// advanceUTF8 tracks remaining UTF-8 continuation bytes and reports whether
+// b was consumed as a continuation byte (0x80..0xBF).
+func advanceUTF8(need *uint8, b byte) bool {
+	if *need > 0 {
+		if b >= 0x80 && b <= 0xBF {
+			*need--
+			return true
+		}
+		*need = 0
+	}
+	switch {
+	case b >= 0xC2 && b <= 0xDF:
+		*need = 1
+	case b >= 0xE0 && b <= 0xEF:
+		*need = 2
+	case b >= 0xF0 && b <= 0xF4:
+		*need = 3
+	}
+	return false
 }
 
 // Sanitize filters chunk across arbitrary byte boundaries and returns a slice
@@ -71,34 +94,25 @@ func (s *PassthroughSanitizer) feedByte(b byte) {
 }
 
 func (s *PassthroughSanitizer) feedGround(b byte) {
+	if advanceUTF8(&s.groundUTF8Need, b) {
+		s.out = append(s.out, b)
+		return
+	}
 	switch b {
 	case 0x05: // ENQ: strip
-		s.groundPrevByte = b
 		return
 	case 0x1B: // ESC
-		s.groundPrevByte = 0
+		s.groundUTF8Need = 0
 		s.buf = append(s.buf[:0], b)
 		s.state = ptEsc
-	case 0x9B: // 8-bit C1 CSI (only when not a UTF-8 continuation byte)
-		if s.groundPrevByte < 0x80 {
-			s.groundPrevByte = 0
-			s.buf = append(s.buf[:0], b)
-			s.state = ptCSI
-			return
-		}
-		s.groundPrevByte = b
-		s.out = append(s.out, b)
-	case 0x9D: // 8-bit C1 OSC (only when not a UTF-8 continuation byte)
-		if s.groundPrevByte < 0x80 {
-			s.groundPrevByte = 0
-			s.buf = append(s.buf[:0], b)
-			s.state = ptOSC
-			return
-		}
-		s.groundPrevByte = b
-		s.out = append(s.out, b)
+	case 0x9B: // 8-bit C1 CSI (only outside an active UTF-8 sequence)
+		s.buf = append(s.buf[:0], b)
+		s.state = ptCSI
+	case 0x9D: // 8-bit C1 OSC (only outside an active UTF-8 sequence)
+		s.buf = append(s.buf[:0], b)
+		s.oscUTF8Need = 0
+		s.state = ptOSC
 	default:
-		s.groundPrevByte = b
 		s.out = append(s.out, b)
 	}
 }
@@ -110,10 +124,14 @@ func (s *PassthroughSanitizer) feedEsc(b byte) {
 		s.state = ptCSI
 	case b == ']':
 		s.buf = append(s.buf, b)
+		s.oscUTF8Need = 0
 		s.state = ptOSC
 	case b == 0x1B:
 		// Discard previous dangling ESC and restart ESC parsing.
 		s.buf = append(s.buf[:0], b)
+	case b == '\\':
+		// Drop dangling ST (e.g. after aborted OSC).
+		s.Reset()
 	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
 		s.Reset()
 	case b < 0x20:
@@ -169,28 +187,38 @@ func (s *PassthroughSanitizer) feedCSIDiscard(b byte) {
 	}
 }
 
-func (s *PassthroughSanitizer) enterOSCDiscard(prev byte) {
+func (s *PassthroughSanitizer) enterOSCDiscard(utf8Need uint8) {
 	s.buf = s.buf[:0]
-	s.discardPrevByte = prev
+	s.oscUTF8Need = 0
+	s.discardUTF8Need = utf8Need
 	s.state = ptOSCDiscard
 }
 
 func (s *PassthroughSanitizer) feedOSC(b byte) {
+	if advanceUTF8(&s.oscUTF8Need, b) {
+		if len(s.buf) >= maxOSCBuf {
+			s.enterOSCDiscard(s.oscUTF8Need)
+			return
+		}
+		s.buf = append(s.buf, b)
+		return
+	}
 	switch {
 	case b == 0x07: // BEL
 		s.finishOSC(b)
-	case b == 0x9C && len(s.buf) > 0 && s.buf[len(s.buf)-1] < 0x80: // 8-bit C1 ST (not UTF-8 continuation)
+	case b == 0x9C: // 8-bit C1 ST (outside active UTF-8 sequence)
 		s.finishOSC(b)
 	case b == 0x1B:
+		s.oscUTF8Need = 0
 		s.state = ptOSCEsc
 	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
 		s.Reset()
 	case b < 0x20 || b == 0x7F:
 		// Fail closed on embedded C0/DEL (ENQ, etc.) inside OSC: discard until terminator.
-		s.enterOSCDiscard(b)
+		s.enterOSCDiscard(0)
 	default:
 		if len(s.buf) >= maxOSCBuf {
-			s.enterOSCDiscard(b)
+			s.enterOSCDiscard(s.oscUTF8Need)
 			return
 		}
 		s.buf = append(s.buf, b)
@@ -223,17 +251,20 @@ func (s *PassthroughSanitizer) feedOSCEsc(b byte) {
 		s.state = ptCSI
 	case b == ']':
 		s.buf = append(s.buf[:0], 0x1B, ']')
+		s.oscUTF8Need = 0
 		s.state = ptOSC
 	case b == 0x1B:
-		// Abort previous OSC and wait for next byte after ESC.
-		s.buf = s.buf[:0]
+		// Abort previous OSC and restart ESC parsing cleanly.
+		s.buf = append(s.buf[:0], b)
+		s.oscUTF8Need = 0
+		s.state = ptEsc
 	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
 		s.Reset()
 	case b < 0x20 || b == 0x7F:
-		s.enterOSCDiscard(b)
+		s.enterOSCDiscard(0)
 	default:
 		if len(s.buf)+2 > maxOSCBuf {
-			s.enterOSCDiscard(b)
+			s.enterOSCDiscard(0)
 			return
 		}
 		s.buf = append(s.buf, 0x1B, b)
@@ -242,20 +273,15 @@ func (s *PassthroughSanitizer) feedOSCEsc(b byte) {
 }
 
 func (s *PassthroughSanitizer) feedOSCDiscard(b byte) {
+	if advanceUTF8(&s.discardUTF8Need, b) {
+		return
+	}
 	switch b {
-	case 0x07, 0x18, 0x1A:
+	case 0x07, 0x18, 0x1A, 0x9C:
 		s.Reset()
-	case 0x9C:
-		if s.discardPrevByte < 0x80 {
-			s.Reset()
-			return
-		}
-		s.discardPrevByte = b
 	case 0x1B:
-		s.discardPrevByte = b
+		s.discardUTF8Need = 0
 		s.state = ptOSCDiscardEsc
-	default:
-		s.discardPrevByte = b
 	}
 }
 
@@ -265,15 +291,19 @@ func (s *PassthroughSanitizer) feedOSCDiscardEsc(b byte) {
 		s.Reset()
 	case '[':
 		s.buf = append(s.buf[:0], 0x1B, '[')
+		s.discardUTF8Need = 0
 		s.state = ptCSI
 	case ']':
 		s.buf = append(s.buf[:0], 0x1B, ']')
+		s.discardUTF8Need = 0
+		s.oscUTF8Need = 0
 		s.state = ptOSC
 	case 0x1B:
 		// Stay in discard-ESC state.
-		s.discardPrevByte = b
+		s.discardUTF8Need = 0
 	default:
-		s.discardPrevByte = b
+		s.discardUTF8Need = 0
+		advanceUTF8(&s.discardUTF8Need, b)
 		s.state = ptOSCDiscard
 	}
 }
@@ -336,6 +366,6 @@ func isOSC52Query(seq []byte) bool {
 	if lastSemi := bytes.LastIndexByte(data, ';'); lastSemi >= 0 {
 		data = data[lastSemi+1:]
 	}
-	data = bytes.Trim(data, " \t")
+	data = bytes.Trim(data, " \t\u061c")
 	return bytes.Equal(data, []byte("?"))
 }

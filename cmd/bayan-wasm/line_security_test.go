@@ -155,3 +155,24 @@ func TestAuditFollowUps_ProbeB_And_D3_To_D5(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewRound2_WasmStrictOSCAndEscAllowlist(t *testing.T) {
+	safe := uint32(sanitize | preserve)
+	for _, tc := range []struct{ name, in, forbidden string }{
+		{"OSC52_write_blocked", "\x1b]52;c;YWI=\a", "\x1b]52;"},
+		{"OSC8_javascript_blocked", "\x1b]8;;javascript:alert(1)\ax\x1b]8;;\a", "javascript:"},
+		{"OSC8_valid_https_kept", "\x1b]8;;https://example.com\ax\x1b]8;;\a", "DO_NOT_MATCH"},
+		{"ESC_N_SS2_blocked", "\x1bN", "\x1bN"},
+		{"ESC_O_SS3_blocked", "\x1bO", "\x1bO"},
+		{"ESC_eq_blocked", "\x1b=", "\x1b="},
+		{"ESC_gt_blocked", "\x1b>", "\x1b>"},
+	} {
+		if out := renderLine(tc.in, 0, safe); strings.Contains(out, tc.forbidden) {
+			t.Errorf("%s: forbidden %q leaked in %q", tc.name, tc.forbidden, out)
+		}
+	}
+	// Complete UTF-8 Arabic before 8-bit C1 ST terminates cleanly
+	if got := renderLine("\x1b]0;مرحبا\x9cAFTER", 0, safe); got != "\x1b]0;مرحبا\x9cAFTER" {
+		t.Errorf("arabic OSC C1 ST: got %q, want %q", got, "\x1b]0;مرحبا\x9cAFTER")
+	}
+}

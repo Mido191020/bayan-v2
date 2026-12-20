@@ -103,10 +103,10 @@ func isSafePreservedEscape(seq string) bool {
 		return isSafeCSI(seq)
 	case ']':
 		return isSafeOSC(seq)
-	case 'P', 'X', '^', '_', 'Z', 'c':
-		return false
+	case '7', '8', 'M':
+		return len(seq) == 1
 	default:
-		return len(seq) == 1 && seq[0] >= 0x30 && seq[0] <= 0x7e
+		return false
 	}
 }
 
@@ -126,21 +126,77 @@ func isSafeCSI(seq string) bool {
 	return true
 }
 
-func isSafeOSC(seq string) bool {
-	var body string
+// advanceUTF8 tracks remaining UTF-8 continuation bytes.
+func advanceUTF8(need *uint8, b byte) bool {
+	if *need > 0 {
+		if b >= 0x80 && b <= 0xBF {
+			*need--
+			return true
+		}
+		*need = 0
+	}
+	switch {
+	case b >= 0xC2 && b <= 0xDF:
+		*need = 1
+	case b >= 0xE0 && b <= 0xEF:
+		*need = 2
+	case b >= 0xF0 && b <= 0xF4:
+		*need = 3
+	}
+	return false
+}
+
+// oscBody strips the leading ']' and terminating BEL, 7-bit ST, or UTF-8-safe 8-bit C1 ST.
+func oscBody(seq string) (string, bool) {
+	if len(seq) < 2 || seq[0] != ']' {
+		return "", false
+	}
 	switch {
 	case strings.HasSuffix(seq, "\a"):
-		body = seq[1 : len(seq)-1]
+		return seq[1 : len(seq)-1], true
 	case strings.HasSuffix(seq, "\x1b\\"):
-		body = seq[1 : len(seq)-2]
-	case strings.HasSuffix(seq, "\x9c") && len(seq) >= 2 && seq[len(seq)-2] < 0x80:
-		body = seq[1 : len(seq)-1]
-	default:
+		return seq[1 : len(seq)-2], true
+	case strings.HasSuffix(seq, "\x9c"):
+		var need uint8
+		for i := 1; i < len(seq)-1; i++ {
+			advanceUTF8(&need, seq[i])
+		}
+		if need == 0 {
+			return seq[1 : len(seq)-1], true
+		}
+	}
+	return "", false
+}
+
+func isSafeOSC(seq string) bool {
+	body, ok := oscBody(seq)
+	if !ok {
 		return false
 	}
 	for i := 0; i < len(body); i++ {
 		if body[i] < 0x20 || body[i] == 0x7f {
 			return false
+		}
+	}
+	op, rest, hasSemi := strings.Cut(body, ";")
+	if !hasSemi {
+		return true
+	}
+	cmd := strings.TrimLeft(op, "0")
+	// Block all OSC 52 clipboard reads AND writes under sanitize|preserve.
+	if cmd == "52" {
+		return false
+	}
+	// Validate OSC 8 hyperlink URIs and IDs.
+	if cmd == "8" {
+		params, uri, ok := strings.Cut(rest, ";")
+		if !ok || !security.ValidateOSC8URI(uri) {
+			return false
+		}
+		for kv := range strings.SplitSeq(params, ":") {
+			if id, found := strings.CutPrefix(kv, "id="); found && !security.ValidateOSC8ID(id) {
+				return false
+			}
 		}
 	}
 	return true
@@ -156,22 +212,18 @@ func unsafeQuery(seq string) bool {
 		return end > 0 && strings.TrimLeft(params[:end], "0") == "21"
 	}
 	if strings.HasPrefix(seq, "]") {
-		op, body, _ := strings.Cut(seq[1:], ";")
-		switch {
-		case strings.HasSuffix(body, "\a"):
-			body = body[:len(body)-1]
-		case strings.HasSuffix(body, "\x1b\\"):
-			body = body[:len(body)-2]
-		case strings.HasSuffix(body, "\x9c") && len(body) >= 2 && body[len(body)-2] < 0x80:
-			body = body[:len(body)-1]
+		body, ok := oscBody(seq)
+		if !ok {
+			body = seq[1:]
 		}
+		op, data, _ := strings.Cut(body, ";")
 		if strings.TrimLeft(op, "0") != "52" {
 			return false
 		}
-		if idx := strings.LastIndexByte(body, ';'); idx >= 0 {
-			body = body[idx+1:]
+		if idx := strings.LastIndexByte(data, ';'); idx >= 0 {
+			data = data[idx+1:]
 		}
-		return strings.Trim(body, " \t\u061c") == "?"
+		return strings.Trim(data, " \t\u061c") == "?"
 	}
 	return false
 }
@@ -203,11 +255,15 @@ func escapeLength(s string) int {
 }
 
 func oscLength(s string) int {
+	var need uint8
 	for i := 1; i < len(s); i++ {
+		if advanceUTF8(&need, s[i]) {
+			continue
+		}
 		if s[i] == 7 {
 			return i + 1
 		}
-		if s[i] == 0x9c && s[i-1] < 0x80 {
+		if s[i] == 0x9c {
 			return i + 1
 		}
 		if s[i] == 0x1b {

@@ -408,3 +408,30 @@ func TestAuditFollowUps_ProbeA_And_D1_To_D4(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewRound2_UTF8C1AndDoubleEsc(t *testing.T) {
+	var s PassthroughSanitizer
+	// Complete Arabic UTF-8 char before 8-bit C1 CSI / OSC must still be blocked
+	for _, tc := range []struct{ name, in, want string }{
+		{"arabic_then_C1_CSI21t", "م\x9b21t", "م"},
+		{"arabic_then_C1_OSC52", "م\x9d52;c;?\x07", "م"},
+		{"arabic_OSC_C1_ST_terminates", "\x1b]0;مرحبا\x9cAFTER", "\x1b]0;مرحبا\x9cAFTER"},
+		{"arabic_OSC52_C1_ST_blocked", "\x1b]52;c;?\x9cAFTER", "AFTER"},
+		{"OSC52_double_ESC_ST_no_leak", "\x1b]52;c;?\x1b\x1b\\", ""},
+		{"OSC_double_ESC_c_no_swallow", "\x1b]0;title\x1b\x1bcAFTER", "\x1bcAFTER"},
+	} {
+		s.Reset()
+		if got := string(s.Sanitize([]byte(tc.in))); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+		// 1-byte chunked
+		s.Reset()
+		var b strings.Builder
+		for i := 0; i < len(tc.in); i++ {
+			b.Write(s.Sanitize([]byte{tc.in[i]}))
+		}
+		if got := b.String(); got != tc.want {
+			t.Errorf("%s (chunked): got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
