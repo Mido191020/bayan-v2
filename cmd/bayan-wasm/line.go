@@ -51,9 +51,10 @@ func renderLine(line string, cols, flags uint32) string {
 			break
 		}
 		n := escapeLength(rest)
-		if flags&preserve != 0 && (flags&sanitize == 0 || !unsafeQuery(rest[:n])) {
+		seq := rest[:n]
+		if flags&preserve != 0 && (flags&sanitize == 0 || isSafePreservedEscape(seq)) {
 			out.WriteByte(0x1b)
-			out.WriteString(rest[:n])
+			out.WriteString(seq)
 		}
 		line = rest[n:]
 	}
@@ -93,6 +94,56 @@ func writeClusters(out *strings.Builder, visual string, cells, cols int64) (int6
 	return cells, false
 }
 
+func isSafePreservedEscape(seq string) bool {
+	if len(seq) == 0 || unsafeQuery(seq) {
+		return false
+	}
+	switch seq[0] {
+	case '[':
+		return isSafeCSI(seq)
+	case ']':
+		return isSafeOSC(seq)
+	default:
+		return len(seq) == 1 && seq[0] >= 0x30 && seq[0] <= 0x7e
+	}
+}
+
+func isSafeCSI(seq string) bool {
+	if len(seq) < 2 {
+		return false
+	}
+	last := seq[len(seq)-1]
+	if last < 0x40 || last > 0x7e {
+		return false
+	}
+	for i := 1; i < len(seq)-1; i++ {
+		if seq[i] < 0x20 || seq[i] > 0x3f {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeOSC(seq string) bool {
+	var body string
+	switch {
+	case strings.HasSuffix(seq, "\a"):
+		body = seq[1 : len(seq)-1]
+	case strings.HasSuffix(seq, "\x1b\\"):
+		body = seq[1 : len(seq)-2]
+	case strings.HasSuffix(seq, "\x9c") && len(seq) >= 2 && seq[len(seq)-2] < 0x80:
+		body = seq[1 : len(seq)-1]
+	default:
+		return false
+	}
+	for i := 0; i < len(body); i++ {
+		if body[i] < 0x20 || body[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func unsafeQuery(seq string) bool {
 	if strings.HasPrefix(seq, "[") && strings.HasSuffix(seq, "t") {
 		op, _, _ := strings.Cut(seq[1:len(seq)-1], ";")
@@ -100,7 +151,9 @@ func unsafeQuery(seq string) bool {
 	}
 	if strings.HasPrefix(seq, "]") {
 		op, body, _ := strings.Cut(seq[1:], ";")
-		body = strings.TrimSuffix(strings.TrimSuffix(body, "\a"), "\x1b\\")
+		body = strings.TrimSuffix(body, "\a")
+		body = strings.TrimSuffix(body, "\x1b\\")
+		body = strings.TrimSuffix(body, "\x9c")
 		return strings.TrimLeft(op, "0") == "52" && (body == "?" || strings.HasSuffix(body, ";?"))
 	}
 	return false
@@ -135,6 +188,9 @@ func escapeLength(s string) int {
 func oscLength(s string) int {
 	for i := 1; i < len(s); i++ {
 		if s[i] == 7 {
+			return i + 1
+		}
+		if s[i] == 0x9c && s[i-1] < 0x80 {
 			return i + 1
 		}
 		if s[i] == 0x1b {

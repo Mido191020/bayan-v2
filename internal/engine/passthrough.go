@@ -6,8 +6,11 @@ const (
 	ptGround = iota
 	ptEsc
 	ptCSI
+	ptCSIDiscard
 	ptOSC
 	ptOSCEsc
+	ptOSCDiscard
+	ptOSCDiscardEsc
 )
 
 const (
@@ -18,6 +21,8 @@ const (
 // PassthroughSanitizer is a stateful, chunk-boundary-safe filter for raw
 // alt-screen passthrough bytes. It strips OSC 52 clipboard queries, CSI 21 t
 // window-title queries, and ENQ (0x05), while forwarding all other bytes verbatim.
+// Overlong or malformed control sequences fail closed and are discarded until
+// their terminator; aborted OSC sequences recover cleanly on ESC [, CAN, or SUB.
 type PassthroughSanitizer struct {
 	buf   []byte
 	out   []byte
@@ -43,61 +48,75 @@ func (s *PassthroughSanitizer) Sanitize(chunk []byte) []byte {
 func (s *PassthroughSanitizer) feedByte(b byte) {
 	switch s.state {
 	case ptGround:
-		switch b {
-		case 0x05: // ENQ: strip
-			return
-		case 0x1B: // ESC
-			s.buf = append(s.buf[:0], b)
-			s.state = ptEsc
-		default:
-			s.out = append(s.out, b)
-		}
-
+		s.feedGround(b)
 	case ptEsc:
-		switch b {
-		case '[':
-			s.buf = append(s.buf, b)
-			s.state = ptCSI
-		case ']':
-			s.buf = append(s.buf, b)
-			s.state = ptOSC
-		case 0x1B:
-			s.out = append(s.out, s.buf...)
-			s.buf = append(s.buf[:0], b)
-		case 0x05: // ENQ: flush ESC, drop ENQ
-			s.out = append(s.out, s.buf...)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-		default:
-			s.buf = append(s.buf, b)
-			s.out = append(s.out, s.buf...)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-		}
-
+		s.feedEsc(b)
 	case ptCSI:
 		s.feedCSI(b)
+	case ptCSIDiscard:
+		s.feedCSIDiscard(b)
 	case ptOSC:
 		s.feedOSC(b)
 	case ptOSCEsc:
 		s.feedOSCEsc(b)
+	case ptOSCDiscard:
+		s.feedOSCDiscard(b)
+	case ptOSCDiscardEsc:
+		s.feedOSCDiscardEsc(b)
+	}
+}
+
+func (s *PassthroughSanitizer) feedGround(b byte) {
+	switch b {
+	case 0x05: // ENQ: strip
+		return
+	case 0x1B: // ESC
+		s.buf = append(s.buf[:0], b)
+		s.state = ptEsc
+	default:
+		s.out = append(s.out, b)
+	}
+}
+
+func (s *PassthroughSanitizer) feedEsc(b byte) {
+	switch {
+	case b == '[':
+		s.buf = append(s.buf, b)
+		s.state = ptCSI
+	case b == ']':
+		s.buf = append(s.buf, b)
+		s.state = ptOSC
+	case b == 0x1B:
+		// Discard previous dangling ESC and restart ESC parsing.
+		s.buf = append(s.buf[:0], b)
+	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
+		s.Reset()
+	case b < 0x20:
+		// Fail closed on C0 (including ENQ) after ESC: do not splice.
+		s.Reset()
+	default:
+		s.buf = append(s.buf, b)
+		s.out = append(s.out, s.buf...)
+		s.Reset()
 	}
 }
 
 func (s *PassthroughSanitizer) feedCSI(b byte) {
 	switch {
-	case b == 0x05:
-		return
+	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
+		s.Reset()
 	case b == 0x1B:
-		s.out = append(s.out, s.buf...)
+		// Abort incomplete CSI fail-closed and start a fresh ESC sequence.
 		s.buf = append(s.buf[:0], b)
 		s.state = ptEsc
+	case b < 0x20:
+		// Fail closed on embedded C0 (ENQ, LF, BEL, NUL, ...): discard until CSI final byte.
+		s.buf = s.buf[:0]
+		s.state = ptCSIDiscard
 	case b >= 0x20 && b <= 0x3F:
 		if len(s.buf) >= maxCSIBuf {
-			s.out = append(s.out, s.buf...)
-			s.out = append(s.out, b)
 			s.buf = s.buf[:0]
-			s.state = ptGround
+			s.state = ptCSIDiscard
 			return
 		}
 		s.buf = append(s.buf, b)
@@ -106,92 +125,118 @@ func (s *PassthroughSanitizer) feedCSI(b byte) {
 		if !isCSI21t(s.buf) {
 			s.out = append(s.out, s.buf...)
 		}
-		s.buf = s.buf[:0]
-		s.state = ptGround
+		s.Reset()
 	default:
-		s.out = append(s.out, s.buf...)
-		s.out = append(s.out, b)
 		s.buf = s.buf[:0]
-		s.state = ptGround
+		s.state = ptCSIDiscard
+	}
+}
+
+func (s *PassthroughSanitizer) feedCSIDiscard(b byte) {
+	switch {
+	case b == 0x1B:
+		s.buf = append(s.buf[:0], b)
+		s.state = ptEsc
+	case b == 0x18 || b == 0x1A: // CAN / SUB
+		s.Reset()
+	case b >= 0x40 && b <= 0x7E:
+		s.Reset()
 	}
 }
 
 func (s *PassthroughSanitizer) feedOSC(b byte) {
-	if len(s.buf) < 5 {
-		expected := "52;"[len(s.buf)-2]
-		switch b {
-		case expected:
-			s.buf = append(s.buf, b)
-		case 0x1B:
-			s.out = append(s.out, s.buf...)
-			s.buf = append(s.buf[:0], b)
-			s.state = ptEsc
-		case 0x05:
-			s.out = append(s.out, s.buf...)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-		default:
-			s.out = append(s.out, s.buf...)
-			s.out = append(s.out, b)
-			s.buf = s.buf[:0]
-			s.state = ptGround
-		}
-		return
-	}
-	switch b {
-	case 0x07: // BEL
-		s.buf = append(s.buf, b)
-		if !isOSC52Query(s.buf) {
-			s.out = append(s.out, s.buf...)
-		}
-		s.buf = s.buf[:0]
-		s.state = ptGround
-	case 0x1B:
-		s.buf = append(s.buf, b)
+	switch {
+	case b == 0x07: // BEL
+		s.finishOSC(b)
+	case b == 0x9C && len(s.buf) > 0 && s.buf[len(s.buf)-1] < 0x80: // 8-bit C1 ST (not UTF-8 continuation)
+		s.finishOSC(b)
+	case b == 0x1B:
 		s.state = ptOSCEsc
-	case 0x05:
-		return
+	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
+		s.Reset()
+	case b < 0x20:
+		// Fail closed on embedded C0 (ENQ, etc.) inside OSC: discard until terminator.
+		s.buf = s.buf[:0]
+		s.state = ptOSCDiscard
 	default:
 		if len(s.buf) >= maxOSCBuf {
-			s.out = append(s.out, s.buf...)
-			s.out = append(s.out, b)
 			s.buf = s.buf[:0]
-			s.state = ptGround
+			s.state = ptOSCDiscard
 			return
 		}
 		s.buf = append(s.buf, b)
 	}
 }
 
+func (s *PassthroughSanitizer) finishOSC(term byte) {
+	s.buf = append(s.buf, term)
+	if !isOSC52Query(s.buf) {
+		s.out = append(s.out, s.buf...)
+	}
+	s.Reset()
+}
+
 func (s *PassthroughSanitizer) feedOSCEsc(b byte) {
-	switch b {
-	case '\\': // ST
-		s.buf = append(s.buf, b)
+	switch {
+	case b == '\\': // 7-bit ST
+		if len(s.buf)+2 > maxOSCBuf {
+			s.Reset()
+			return
+		}
+		s.buf = append(s.buf, 0x1B, '\\')
 		if !isOSC52Query(s.buf) {
 			s.out = append(s.out, s.buf...)
 		}
+		s.Reset()
+	case b == '[':
+		// Abort in-progress OSC cleanly so CSI (e.g. alt-screen exit) is never swallowed.
+		s.buf = append(s.buf[:0], 0x1B, '[')
+		s.state = ptCSI
+	case b == ']':
+		s.buf = append(s.buf[:0], 0x1B, ']')
+		s.state = ptOSC
+	case b == 0x1B:
+		// Abort previous OSC and wait for next byte after ESC.
 		s.buf = s.buf[:0]
-		s.state = ptGround
-	case 0x1B:
-		if len(s.buf) >= maxOSCBuf {
-			s.out = append(s.out, s.buf...)
-			s.buf = append(s.buf[:0], b)
-			s.state = ptEsc
-			return
-		}
-		s.buf = append(s.buf, b)
-	case 0x05:
-		s.state = ptOSC
+	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
+		s.Reset()
+	case b < 0x20:
+		s.buf = s.buf[:0]
+		s.state = ptOSCDiscard
 	default:
-		if len(s.buf) >= maxOSCBuf {
-			s.out = append(s.out, s.buf...)
-			s.out = append(s.out, b)
+		if len(s.buf)+2 > maxOSCBuf {
 			s.buf = s.buf[:0]
-			s.state = ptGround
+			s.state = ptOSCDiscard
 			return
 		}
-		s.buf = append(s.buf, b)
+		s.buf = append(s.buf, 0x1B, b)
 		s.state = ptOSC
+	}
+}
+
+func (s *PassthroughSanitizer) feedOSCDiscard(b byte) {
+	switch b {
+	case 0x07, 0x18, 0x1A, 0x9C:
+		s.Reset()
+	case 0x1B:
+		s.state = ptOSCDiscardEsc
+	}
+}
+
+func (s *PassthroughSanitizer) feedOSCDiscardEsc(b byte) {
+	switch b {
+	case '\\', 0x18, 0x1A:
+		s.Reset()
+	case '[':
+		s.buf = append(s.buf[:0], 0x1B, '[')
+		s.state = ptCSI
+	case ']':
+		s.buf = append(s.buf[:0], 0x1B, ']')
+		s.state = ptOSC
+	case 0x1B:
+		// Stay in discard-ESC state.
+	default:
+		s.state = ptOSCDiscard
 	}
 }
 
@@ -219,16 +264,26 @@ func isCSI21t(seq []byte) bool {
 }
 
 func isOSC52Query(seq []byte) bool {
-	if len(seq) < 7 {
+	if len(seq) < 6 || seq[0] != 0x1B || seq[1] != ']' {
 		return false
 	}
-	var body []byte
-	if seq[len(seq)-1] == 0x07 {
-		body = seq[5 : len(seq)-1]
-	} else if seq[len(seq)-2] == 0x1B && seq[len(seq)-1] == '\\' {
-		body = seq[5 : len(seq)-2]
-	} else {
+	body := seq[2:]
+	switch {
+	case len(body) >= 1 && (body[len(body)-1] == 0x07 || body[len(body)-1] == 0x9C):
+		body = body[:len(body)-1]
+	case len(body) >= 2 && body[len(body)-2] == 0x1B && body[len(body)-1] == '\\':
+		body = body[:len(body)-2]
+	default:
 		return false
 	}
-	return bytes.HasSuffix(body, []byte(";?")) || bytes.Equal(body, []byte("?"))
+	semi := bytes.IndexByte(body, ';')
+	if semi < 0 {
+		return false
+	}
+	cmd := bytes.TrimLeft(body[:semi], "0")
+	if !bytes.Equal(cmd, []byte("52")) {
+		return false
+	}
+	data := body[semi+1:]
+	return bytes.Equal(data, []byte("?")) || bytes.HasSuffix(data, []byte(";?"))
 }
