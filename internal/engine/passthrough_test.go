@@ -357,3 +357,54 @@ func FuzzPassthroughSanitizer(f *testing.F) {
 		}
 	})
 }
+
+func TestAuditFollowUps_ProbeA_And_D1_To_D4(t *testing.T) {
+	// Probe A + D-2: feedOSCDiscard must not reset on UTF-8 continuation 0x9C
+	discardCases := []struct{ name, seq string }{
+		{"oversized_ALM_d8_9c", "\x1b]52;" + strings.Repeat("c;", 2100) + "\xd8\x9cLEAK_TAIL\x07"},
+		{"oversized_Uuml_c3_9c", "\x1b]52;" + strings.Repeat("c;", 2100) + "\xc3\x9cLEAK_TAIL\x07"},
+		{"oversized_ESC_d8_9c", "\x1b]52;" + strings.Repeat("c;", 2100) + "\x1b\xd8\x9cLEAK_TAIL\x07"},
+		{"oversized_U009C_c2_9c", "\x1b]52;" + strings.Repeat("c;", 2100) + "\xc2\x9cLEAK_TAIL\x07"},
+		{"non_oversized_C0_d8_9c", "\x1b]52;c\x01\u061cLEAK_TAIL\x07"},
+	}
+	for _, tc := range discardCases {
+		var s PassthroughSanitizer
+		if out := string(s.Sanitize([]byte(tc.seq))); strings.Contains(out, "LEAK_TAIL") {
+			t.Errorf("%s leaked: %q", tc.name, out)
+		}
+		// 1-byte chunked
+		s.Reset()
+		var b strings.Builder
+		for i := 0; i < len(tc.seq); i++ {
+			b.Write(s.Sanitize([]byte{tc.seq[i]}))
+		}
+		if out := b.String(); strings.Contains(out, "LEAK_TAIL") {
+			t.Errorf("%s (1-byte chunked) leaked: %q", tc.name, out)
+		}
+	}
+
+	// Control: real C1 ST (preceded by ASCII) still terminates discard cleanly.
+	var s PassthroughSanitizer
+	if got := string(s.Sanitize([]byte("\x1b]52;" + strings.Repeat("c;", 2100) + "a\x9cAFTER"))); got != "AFTER" {
+		t.Errorf("real C1 ST after discard: got %q, want %q", got, "AFTER")
+	}
+
+	// D-1, D-3, D-4: 8-bit C1 CSI/OSC, space/subparam CSI 21 t, whitespace/DEL OSC 52
+	blocked := []struct{ name, in string }{
+		{"C1_CSI_21t", "\x9b21t"},
+		{"C1_CSI_0021t", "\x9b0021t"},
+		{"C1_OSC_52_BEL", "\x9d52;c;?\a"},
+		{"C1_OSC_52_C1ST", "\x9d52;c;?\x9c"},
+		{"C1_OSC_52_7bitST", "\x9d52;c;?\x1b\\"},
+		{"CSI_21_space_t", "\x1b[21 t"},
+		{"CSI_21_subparam_t", "\x1b[21:0t"},
+		{"OSC_52_space_q", "\x1b]52;c; ?\a"},
+		{"OSC_52_DEL_in_body", "\x1b]52;c;?\x7f\a"},
+	}
+	for _, tc := range blocked {
+		s.Reset()
+		if out := string(s.Sanitize([]byte(tc.in))); out != "" {
+			t.Errorf("%s: expected dropped, got %q", tc.name, out)
+		}
+	}
+}

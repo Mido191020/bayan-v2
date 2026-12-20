@@ -130,3 +130,28 @@ func FuzzRenderLine(f *testing.F) {
 		}
 	})
 }
+
+func TestAuditFollowUps_ProbeB_And_D3_To_D5(t *testing.T) {
+	safe := uint32(sanitize | preserve)
+	blocked := []struct {
+		name      string
+		in        string
+		forbidden string
+	}{
+		{"DCS_DECRQSS", "\x1bP1$q\"p\x1b\\", "\x1bP"},
+		{"SOS", "\x1bXhello\x1b\\", "\x1bX"},
+		{"PM", "\x1b^hello\x1b\\", "\x1b^"},
+		{"APC_Kitty", "\x1b_Ga=q\x1b\\", "\x1b_"},
+		{"ESC_Z_DECID", "\x1bZ", "\x1bZ"},
+		{"ESC_c_RIS", "\x1bc", "\x1bc"},
+		{"CSI_21_space_t", "\x1b[21 t", "\x1b[21 t"},
+		{"CSI_21_subparam_t", "\x1b[21:0t", "\x1b[21:0t"},
+		{"OSC_52_space_q", "\x1b]52;c; ?\a", "\x1b]52;"},
+		{"OSC_52_d8_9c_then_bel", "\x1b]52;c;?\u061c\a", "\x1b]52;"},
+	}
+	for _, tc := range blocked {
+		if out := renderLine(tc.in, 0, safe); strings.Contains(out, tc.forbidden) {
+			t.Errorf("%s: forbidden %q leaked in out=%q", tc.name, tc.forbidden, out)
+		}
+	}
+}

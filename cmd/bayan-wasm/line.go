@@ -103,6 +103,8 @@ func isSafePreservedEscape(seq string) bool {
 		return isSafeCSI(seq)
 	case ']':
 		return isSafeOSC(seq)
+	case 'P', 'X', '^', '_', 'Z', 'c':
+		return false
 	default:
 		return len(seq) == 1 && seq[0] >= 0x30 && seq[0] <= 0x7e
 	}
@@ -146,15 +148,30 @@ func isSafeOSC(seq string) bool {
 
 func unsafeQuery(seq string) bool {
 	if strings.HasPrefix(seq, "[") && strings.HasSuffix(seq, "t") {
-		op, _, _ := strings.Cut(seq[1:len(seq)-1], ";")
-		return strings.TrimLeft(op, "0") == "21"
+		params := seq[1 : len(seq)-1]
+		end := 0
+		for end < len(params) && params[end] >= '0' && params[end] <= '9' {
+			end++
+		}
+		return end > 0 && strings.TrimLeft(params[:end], "0") == "21"
 	}
 	if strings.HasPrefix(seq, "]") {
 		op, body, _ := strings.Cut(seq[1:], ";")
-		body = strings.TrimSuffix(body, "\a")
-		body = strings.TrimSuffix(body, "\x1b\\")
-		body = strings.TrimSuffix(body, "\x9c")
-		return strings.TrimLeft(op, "0") == "52" && (body == "?" || strings.HasSuffix(body, ";?"))
+		switch {
+		case strings.HasSuffix(body, "\a"):
+			body = body[:len(body)-1]
+		case strings.HasSuffix(body, "\x1b\\"):
+			body = body[:len(body)-2]
+		case strings.HasSuffix(body, "\x9c") && len(body) >= 2 && body[len(body)-2] < 0x80:
+			body = body[:len(body)-1]
+		}
+		if strings.TrimLeft(op, "0") != "52" {
+			return false
+		}
+		if idx := strings.LastIndexByte(body, ';'); idx >= 0 {
+			body = body[idx+1:]
+		}
+		return strings.Trim(body, " \t\u061c") == "?"
 	}
 	return false
 }

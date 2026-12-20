@@ -24,15 +24,19 @@ const (
 // Overlong or malformed control sequences fail closed and are discarded until
 // their terminator; aborted OSC sequences recover cleanly on ESC [, CAN, or SUB.
 type PassthroughSanitizer struct {
-	buf   []byte
-	out   []byte
-	state int
+	buf             []byte
+	out             []byte
+	state           int
+	discardPrevByte byte
+	groundPrevByte  byte
 }
 
 // Reset clears any buffered partial escape sequence.
 func (s *PassthroughSanitizer) Reset() {
 	s.state = ptGround
 	s.buf = s.buf[:0]
+	s.discardPrevByte = 0
+	s.groundPrevByte = 0
 }
 
 // Sanitize filters chunk across arbitrary byte boundaries and returns a slice
@@ -69,11 +73,32 @@ func (s *PassthroughSanitizer) feedByte(b byte) {
 func (s *PassthroughSanitizer) feedGround(b byte) {
 	switch b {
 	case 0x05: // ENQ: strip
+		s.groundPrevByte = b
 		return
 	case 0x1B: // ESC
+		s.groundPrevByte = 0
 		s.buf = append(s.buf[:0], b)
 		s.state = ptEsc
+	case 0x9B: // 8-bit C1 CSI (only when not a UTF-8 continuation byte)
+		if s.groundPrevByte < 0x80 {
+			s.groundPrevByte = 0
+			s.buf = append(s.buf[:0], b)
+			s.state = ptCSI
+			return
+		}
+		s.groundPrevByte = b
+		s.out = append(s.out, b)
+	case 0x9D: // 8-bit C1 OSC (only when not a UTF-8 continuation byte)
+		if s.groundPrevByte < 0x80 {
+			s.groundPrevByte = 0
+			s.buf = append(s.buf[:0], b)
+			s.state = ptOSC
+			return
+		}
+		s.groundPrevByte = b
+		s.out = append(s.out, b)
 	default:
+		s.groundPrevByte = b
 		s.out = append(s.out, b)
 	}
 }
@@ -144,6 +169,12 @@ func (s *PassthroughSanitizer) feedCSIDiscard(b byte) {
 	}
 }
 
+func (s *PassthroughSanitizer) enterOSCDiscard(prev byte) {
+	s.buf = s.buf[:0]
+	s.discardPrevByte = prev
+	s.state = ptOSCDiscard
+}
+
 func (s *PassthroughSanitizer) feedOSC(b byte) {
 	switch {
 	case b == 0x07: // BEL
@@ -154,14 +185,12 @@ func (s *PassthroughSanitizer) feedOSC(b byte) {
 		s.state = ptOSCEsc
 	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
 		s.Reset()
-	case b < 0x20:
-		// Fail closed on embedded C0 (ENQ, etc.) inside OSC: discard until terminator.
-		s.buf = s.buf[:0]
-		s.state = ptOSCDiscard
+	case b < 0x20 || b == 0x7F:
+		// Fail closed on embedded C0/DEL (ENQ, etc.) inside OSC: discard until terminator.
+		s.enterOSCDiscard(b)
 	default:
 		if len(s.buf) >= maxOSCBuf {
-			s.buf = s.buf[:0]
-			s.state = ptOSCDiscard
+			s.enterOSCDiscard(b)
 			return
 		}
 		s.buf = append(s.buf, b)
@@ -200,13 +229,11 @@ func (s *PassthroughSanitizer) feedOSCEsc(b byte) {
 		s.buf = s.buf[:0]
 	case b == 0x18 || b == 0x1A: // CAN / SUB: abort
 		s.Reset()
-	case b < 0x20:
-		s.buf = s.buf[:0]
-		s.state = ptOSCDiscard
+	case b < 0x20 || b == 0x7F:
+		s.enterOSCDiscard(b)
 	default:
 		if len(s.buf)+2 > maxOSCBuf {
-			s.buf = s.buf[:0]
-			s.state = ptOSCDiscard
+			s.enterOSCDiscard(b)
 			return
 		}
 		s.buf = append(s.buf, 0x1B, b)
@@ -216,10 +243,19 @@ func (s *PassthroughSanitizer) feedOSCEsc(b byte) {
 
 func (s *PassthroughSanitizer) feedOSCDiscard(b byte) {
 	switch b {
-	case 0x07, 0x18, 0x1A, 0x9C:
+	case 0x07, 0x18, 0x1A:
 		s.Reset()
+	case 0x9C:
+		if s.discardPrevByte < 0x80 {
+			s.Reset()
+			return
+		}
+		s.discardPrevByte = b
 	case 0x1B:
+		s.discardPrevByte = b
 		s.state = ptOSCDiscardEsc
+	default:
+		s.discardPrevByte = b
 	}
 }
 
@@ -235,39 +271,51 @@ func (s *PassthroughSanitizer) feedOSCDiscardEsc(b byte) {
 		s.state = ptOSC
 	case 0x1B:
 		// Stay in discard-ESC state.
+		s.discardPrevByte = b
 	default:
+		s.discardPrevByte = b
 		s.state = ptOSCDiscard
 	}
 }
 
 func isCSI21t(seq []byte) bool {
-	if len(seq) < 4 || seq[len(seq)-1] != 't' {
+	var header int
+	switch {
+	case len(seq) >= 4 && seq[0] == 0x1B && seq[1] == '[':
+		header = 2
+	case len(seq) >= 3 && seq[0] == 0x9B:
+		header = 1
+	default:
 		return false
 	}
-	params := seq[2 : len(seq)-1]
+	if seq[len(seq)-1] != 't' {
+		return false
+	}
+	params := seq[header : len(seq)-1]
 	if len(params) == 0 || params[0] < '0' || params[0] > '9' {
 		return false
 	}
 	val := 0
-	i := 0
-	for i < len(params) && params[i] >= '0' && params[i] <= '9' {
+	for i := 0; i < len(params) && params[i] >= '0' && params[i] <= '9'; i++ {
 		val = val*10 + int(params[i]-'0')
 		if val > 21 {
 			return false
 		}
-		i++
-	}
-	if i < len(params) && params[i] != ';' {
-		return false
 	}
 	return val == 21
 }
 
 func isOSC52Query(seq []byte) bool {
-	if len(seq) < 6 || seq[0] != 0x1B || seq[1] != ']' {
+	var header int
+	switch {
+	case len(seq) >= 6 && seq[0] == 0x1B && seq[1] == ']':
+		header = 2
+	case len(seq) >= 5 && seq[0] == 0x9D:
+		header = 1
+	default:
 		return false
 	}
-	body := seq[2:]
+	body := seq[header:]
 	switch {
 	case len(body) >= 1 && (body[len(body)-1] == 0x07 || body[len(body)-1] == 0x9C):
 		body = body[:len(body)-1]
@@ -285,5 +333,9 @@ func isOSC52Query(seq []byte) bool {
 		return false
 	}
 	data := body[semi+1:]
-	return bytes.Equal(data, []byte("?")) || bytes.HasSuffix(data, []byte(";?"))
+	if lastSemi := bytes.LastIndexByte(data, ';'); lastSemi >= 0 {
+		data = data[lastSemi+1:]
+	}
+	data = bytes.Trim(data, " \t")
+	return bytes.Equal(data, []byte("?"))
 }
