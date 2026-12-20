@@ -17,7 +17,6 @@ coverage.out
 # Environment and secrets
 .env
 .env.*
-config/env_vars_backup.json
 
 # OS and editor files
 .DS_Store

@@ -1,20 +1,25 @@
-# Bayan CLI (`bayan-cli` / Bayan v2)
+# Bayan v2 (`bayan-v2`)
 
-> Looking for the stable Windows ConPTY CLI proxy? Start at the canonical repository: [`Mido191020/bayan`](https://github.com/Mido191020/bayan).
+**Pure-Go (`CGO_ENABLED=0`) Unicode 18.0.0 UAX #9 BiDi & 8-script Perso-Arabic terminal proxy, Go SDK, and WebAssembly engine.**
 
-**Pure-Go (`CGO_ENABLED=0`) Unicode UAX #9 BiDi & 8-script Perso-Arabic terminal proxy, Go SDK, and WebAssembly engine.**
+أداة سطر أوامر ومكتبة Go ومحرك WebAssembly لإصلاح عرض النصوص العربية والفارسية والأردية (و5 لغات أخرى) داخل الطرفيات بدون WSL2.
 
-Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto, Sindhi, Uyghur, and Jawi text in **Windows Terminal, PowerShell, VS Code, macOS Terminal, Linux shells, and AI coding CLIs** (`claude`, `codex`, `gemini`, `opencode`, `git`, `psql`) — in a single static binary with zero runtime/CGO dependencies, no WSL2, and no patches to your terminal.
+![Bayan v2 WASM output before and after Arabic shaping and reordering](./docs/assets/before-after.svg)
+
+Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto, Sindhi, Uyghur, and Jawi text in **Windows Terminal, PowerShell, VS Code, macOS Terminal, Linux shells, and streaming AI coding CLIs** — in a single static binary (`CGO_ENABLED=0`, zero external C/runtime dependencies; `golang.org/x/sys` only for OS syscalls), no WSL2, and no terminal patches.
 
 ---
 
-## Components
+## Which version should I use? (`v1` vs `v2`)
 
-- **Bayan CLI** (`cmd/bayan-v2`) wraps terminal sessions using PTY or ConPTY.
-- **Go SDK** (`pkg/bidi` and `pkg/shaper`) provides bidirectional text processing and Arabic-script shaping.
-- **WebAssembly engine** ([`cmd/bayan-wasm`](cmd/bayan-wasm)) is ready for the upcoming `@bayan/xterm-rtl-addon` integration.
-- **Protocol safeguards** bound wrapped BiDi work, prevent double reversal, preserve terminal direction and split OSC 8 link state, and sanitize terminal escape probes.
-- **WASM ABI** is frozen for the current `cmd/bayan-wasm` renderer and `@bayan/xterm-rtl-addon` integration.
+| Aspect | [`Mido191020/bayan`](https://github.com/Mido191020/bayan) (`v1` — `v0.4.2`) | [`Mido191020/bayan-v2`](https://github.com/Mido191020/bayan-v2) (`v2` — active) |
+| --- | --- | --- |
+| **Status** | Stable maintenance (Windows ConPTY CLI) | Active development (CLI, Go SDK, WASM engine) |
+| **Platforms** | Windows (ConPTY) | Windows (ConPTY), Linux (PTY), macOS (PTY), Browser/WASM |
+| **Scripts** | Arabic | 8 Perso-Arabic scripts (`ar`, `fa`, `ur`, `ckb`, `ps`, `sd`, `ms-Arab`, `ug`) |
+| **BiDi & Shaping** | Practical Arabic shaper + BiDi proxy | Unicode 18.0.0 UAX #9 BiDi + contextual shaper + VT shadow grid |
+| **Developer APIs** | CLI and importable Go packages (`pkg/bidi`, `pkg/shaper`, `pkg/vt`) | CLI (`cmd/bayan-v2`), Go SDK (`pkg/bidi`, `pkg/shaper`), WASM (`cmd/bayan-wasm`) |
+| **Best for** | Ready-to-download Windows `.zip` / `install.ps1` Arabic CLI | Cross-platform shells, 8-script support, new Go SDK integrations, or WASM integration |
 
 ---
 
@@ -27,22 +32,20 @@ Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto
 go install github.com/Mido191020/bayan-v2/cmd/bayan-v2@latest
 ```
 
-`go install github.com/Mido191020/bayan-v2/cmd/bayan-v2@latest` is available now. Prebuilt static binaries (Windows, macOS, Linux) with SHA-256 checksums are published on the [Releases](https://github.com/Mido191020/bayan-v2/releases) page when release artifacts are attached.
+`go install` is available now. The [v0.2.0 release](https://github.com/Mido191020/bayan-v2/releases/tag/v0.2.0) has no prebuilt binaries. For later [releases](https://github.com/Mido191020/bayan-v2/releases), look for the archive for your platform, `checksums.txt` and its signature bundle, `checksums.txt.sigstore.json`.
 
 ### Run
 
-Wrap any shell or AI coding CLI directly:
+Wrap any streaming shell, CLI tool, or non-alt-screen AI CLI command:
 
 ```bash
-# AI coding CLIs
-bayan-v2 claude
-bayan-v2 codex
-bayan-v2 gemini
-
-# Shells & standard tools
+# Shells and commands without an interactive pager
 bayan-v2 pwsh
 bayan-v2 bash
-bayan-v2 git log -n 10
+bayan-v2 git --no-pager log -n 10
+
+# AI coding CLIs (use print/streaming mode; alternate-screen apps skip shaping)
+bayan-v2 claude -p "اشرح هذا الكود بالعربية مع أمثلة"
 
 # Run environment & terminal diagnostics
 bayan-v2 doctor
@@ -50,43 +53,80 @@ bayan-v2 doctor
 
 Common flags:
 
-* `--dir auto|ltr|rtl` — set paragraph base direction (default: `auto` per UAX #9 `P2`/`P3`)
-* `--a11y` — force logical-order passthrough for screen readers (auto-detected on Windows for `Narrator.exe` and `nvda.exe`)
-* `--version` — print version and build metadata
+- `--dir auto|ltr|rtl` — set paragraph base direction (default: `auto` per UAX #9 `P2`/`P3`)
+- `--a11y` — force logical-order passthrough for screen readers (auto-detected on Windows for `Narrator.exe` and `nvda.exe`)
+- `--version` — print version and build metadata
+
+### Windows Font Requirement
+
+Stock **`Cascadia Mono`** omits Arabic Presentation Forms-B (`U+FE70–U+FEFF`), which causes shaped Arabic characters to render as missing-glyph boxes (`□`) unless an Arabic fallback font is configured. In Windows Terminal, pair your primary monospace font with an Arabic-capable fallback such as **`Courier New`** or **`Noto Sans Mono`** (for example, `"face": "Cascadia Mono, Courier New"` or `"face": "Noto Sans Mono"`).
+
+---
+
+## Go SDK (`pkg/bidi`, `pkg/shaper`)
+
+Embed Bayan v2 directly in Go tools (`CGO_ENABLED=0`, zero external C/runtime dependencies):
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+
+	"github.com/Mido191020/bayan-v2/pkg/bidi"
+	"github.com/Mido191020/bayan-v2/pkg/shaper"
+)
+
+func main() {
+	logical := "مرحبا بك في Bayan v2!"
+	visual := bidi.Reorder(shaper.Shape(logical), bidi.DirAuto)
+	fmt.Println(visual)
+
+	// Streaming writer for chunked UTF-8 / ANSI output:
+	fw := bidi.NewFilterWriter(os.Stdout)
+	if _, err := fw.Write([]byte(shaper.Shape(logical) + "\n")); err != nil {
+		log.Fatal(err)
+	}
+	if err := fw.Flush(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+`bidi.NewFilterWriter(w)` accepts UTF-8 split across writes, buffers each text run until a line ending or terminal control arrives, and requires `Flush()` after the final write when there is no trailing newline.
+
+---
+
+## Components
+
+- **Bayan CLI (`cmd/bayan-v2`):** Cross-platform PTY/ConPTY proxy with Job Object cleanup on Windows, `DEC 2026` synchronized-output watchdog, and automatic screen-reader detection (`--a11y`).
+- **Go SDK (`pkg/bidi`, `pkg/shaper`):** Pure-Go UAX #9 BiDi engine and 8-script Perso-Arabic contextual shaper.
+- **WebAssembly Engine ([`cmd/bayan-wasm`](cmd/bayan-wasm)):** Frozen `wasip1/wasm` ABI for browser and `@bayan/xterm-rtl-addon` integration.
+- **Security-First Sanitization (`internal/security`):** Strips `OSC 52 ; c ; ?` clipboard probes, `ENQ` (`0x05`), and `CSI 21 t` window-title queries across chunk boundaries (including alt-screen passthrough), and filters Unicode tags (`U+E0000–U+E007F`) and unbalanced directional overrides at end of line on the normal render path. Alternate-screen output uses only the terminal query filter.
 
 ---
 
 ## Why Bayan v2?
 
-Windows Terminal's canonical RTL issue ([microsoft/terminal#538](https://github.com/microsoft/terminal/issues/538)) has been open since 2019 and was locked in 2026, while `xterm.js` ([xtermjs/xterm.js#701](https://github.com/xtermjs/xterm.js/issues/701)) and most modern GPU terminals still do not ship full BiDi layout. Existing workarounds either exclude native Windows or require heavy VM layers:
-
-| Tool | Native Windows (No WSL2) | Runtime & Dependencies | Scripts | AI CLI & ANSI/Table Safe | SDK / WASM Target |
+| Tool | Native Windows (No WSL2) | Runtime & Dependencies | Scripts | ANSI / Table Safe | SDK / WASM Target |
 | --- | --- | --- | --- | --- | --- |
-| **Bayan v2** | **Yes (ConPTY)** + macOS/Linux | Single Go binary with zero runtime/CGO dependencies | **8 Perso-Arabic scripts** | Yes (`OSC 8`, 24-bit SGR, `│` tables, `DEC 2026`) | `pkg/bidi`, `pkg/shaper`, upcoming `bayan-wasm` addon |
+| **Bayan v2** | **Yes (ConPTY)** + macOS/Linux | Single static Go binary (`CGO_ENABLED=0`, `golang.org/x/sys` only) | **8 Perso-Arabic scripts** | Yes (`OSC 8`, 24-bit SGR, `│` tables, `DEC 2026`) | `pkg/bidi`, `pkg/shaper`, `cmd/bayan-wasm` |
 | **rtlwrap** | No (Unix PTY only) | Go binary | Arabic / Persian / Hebrew | Yes (Linux/macOS) | No |
 | **Dosu** | No (Linux/macOS only) | Rust binary | Persian / Arabic / Hebrew | Unix terminals only | No |
-| **Kivun Terminal** | WSL2 VM wrapper (~2 GB) | Ubuntu + Konsole (~6s startup) | Hebrew / Arabic | Yes | No |
+| **Kivun Terminal** | WSL2 VM wrapper (~2 GB) | Ubuntu + Konsole | Hebrew / Arabic | Yes | No |
 | **BiCon** | No (Linux only) | C + `libfribidi` | Arabic / Persian / Hebrew | Escape codes break paragraphs | No |
-| **Windows Terminal** | Native | C++ / DirectWrite (AtlasEngine) | Logical-order only (#538) | Broken RTL in AI CLIs | N/A |
-
----
-
-## What It Handles Under the Hood
-
-* **Unicode 18.0.0 UAX #9 BiDi Engine (`internal/bidi`, `pkg/bidi`):** Full `P2–P3`, `X1–X10`, `W1–W7`, `N0` paired brackets, `N1–N2`, and `L1–L4` with cluster-atomic reversal, an 8-byte SWAR `< 0x80` pure-ASCII fast path, and verification against conformance vectors in `internal/bidi/testdata/`.
-* **8-Script Perso-Arabic Contextual Shaping (`internal/shaper`, `pkg/shaper`):** Supports Arabic (`ar`), Persian (`fa`), Urdu (`ur`), Central/Sorani Kurdish (`ckb`), Pashto (`ps`), Sindhi (`sd`), Malay Jawi (`ms-Arab`), and Uyghur (`ug`) — preserving combining diacritics (*tashkeel*) on `Lam-Alef` ligatures and compensating `Lam-Alef` width collapse inside Markdown/box-drawing (`│`) tables.
-* **Technical-Span & ANSI Preservation (`internal/vt`, `internal/isolate`, `internal/render`):** Keeps 24-bit RGB SGR colors, `OSC 8` hyperlinks, Markdown fences, file paths, URLs, and Arabic-Indic digits (`U+0660–U+0669`, `U+06F0–U+06F9`) intact without scrambling LTR islands.
-* **Security-First Stream Sanitization (`internal/security`):** Unicode tag smuggling (`U+E0000–U+E007F`) and unbalanced Trojan Source (`CVE-2021-42574`) overrides at EOL are sanitized on the normal render path, while `OSC 52 ; c ; ?` clipboard read probes, `ENQ` (`0x05`), and `CSI 21 t` window-title queries are stripped across chunk boundaries, including alt-screen passthrough.
-* **Native ConPTY & POSIX PTY Supervision (`internal/conpty`, `internal/pty`, `internal/a11y`):** Win32 ConPTY with Job Object cleanup and concurrent pipe draining; Linux/macOS PTY with a `DEC 2026` synchronized-output watchdog and Linux-only `Pdeathsig`; automatic logical passthrough when screen readers are active.
+| **Windows Terminal** | Native | C++ / DirectWrite | Logical-order only (#538) | Broken RTL in streaming CLIs | N/A |
 
 ---
 
 ## Honest Limitations ("Not for you if...")
 
-* **Full-screen Alt-Screen TUIs (`vim`, `nano`, `htop`, `less`):** Automatically detected (`CSI ? 1049 h/l`) and passed through sanitized-raw by design so editor cursor math is never corrupted.
-* **Monospace font glyph gaps:** Connecting Arabic letters cleanly across fixed monospace cells still depends on your terminal font's Arabic Presentation Forms coverage (e.g., Cascadia Mono / Noto Sans Mono).
-* **Raw terminal copy-paste:** Because a PTY proxy emits visual-order Presentation Forms to non-BiDi terminals, selecting text directly with the mouse in a raw terminal copies visual order (use `--a11y` for logical output; logical clipboard & interactive Layer-A Arabic compose overlay are on the roadmap).
-* **Native-BiDi terminals:** On terminals that already implement Freedesktop Terminal-WG BiDi (`VTE`/`GNOME Terminal`, `Mintty`), Bayan negotiates explicit mode (`CSI 8 l`) to prevent double-reversal.
+- **Full-screen Alt-Screen TUIs (`vim`, `nano`, `htop`, `less`, interactive Alt-Screen AI TUIs):** Automatically detected (`CSI ? 1049 h/l`) and passed through sanitized-raw by design so editor cursor math is never corrupted. Use streaming/print mode (e.g., `bayan-v2 claude -p "..."`) for shaped RTL output.
+- **Monospace font glyph coverage:** Connecting Arabic letters cleanly across fixed monospace cells requires a font with Arabic Presentation Forms-B (`U+FE70–U+FEFF`). Stock `Cascadia Mono` omits that range and must be paired with an Arabic fallback such as `Courier New` or `Noto Sans Mono`.
+- **Raw terminal copy-paste:** Because a PTY proxy emits visual-order Presentation Forms to non-BiDi terminals, selecting text directly with the mouse copies visual order (use `--a11y` for logical output).
+- **Native-BiDi terminals:** On terminals that already implement Freedesktop Terminal-WG BiDi (`VTE`/`GNOME Terminal`, `Mintty`), Bayan negotiates explicit mode (`CSI 8 l`) to prevent double-reversal.
 
 ---
 
@@ -96,26 +136,21 @@ Windows Terminal's canonical RTL issue ([microsoft/terminal#538](https://github.
 cmd/bayan-v2/    CLI entrypoint (PTY/ConPTY proxy, flags, doctor)
 cmd/bayan-wasm/  WebAssembly exports for browser / xterm.js integration
 cmd/gen-ucd/     UCD 18.0.0 lookup-table generator
-pkg/bidi/        Public zero-dependency Go UAX #9 BiDi SDK
-pkg/shaper/      Public zero-dependency Go 8-script Perso-Arabic shaper SDK
+pkg/bidi/        Public pure-Go UAX #9 BiDi SDK
+pkg/shaper/      Public pure-Go 8-script Perso-Arabic shaper SDK
 internal/        VT parser, shadow grid, barrier isolator, security filter, PTY/ConPTY, a11y
-internal/bidi/testdata/ Unicode conformance vectors
 ```
 
 ---
 
-## Streaming text in Go
+## License
 
-`bidi.NewFilterWriter(w)` accepts UTF-8 split across writes. It buffers each text run until a line ending or terminal control arrives. Call `Flush()` after the last write to deliver a final line without a newline. Check errors from both `Write` and `Flush`.
-
-## Licensing
-
-Bayan v2 is **100% MIT licensed**. The [MIT License](LICENSE) covers the CLI, Go SDK, WebAssembly engine and the upcoming `@bayan/xterm-rtl-addon`. Commercial use is welcome.
+Bayan v2’s CLI, Go SDK and WebAssembly engine are [MIT licensed](./LICENSE). Commercial use is welcome. The [Unicode data files](./cmd/gen-ucd/data/) retain their own copyright and [terms of use](https://www.unicode.org/terms_of_use.html).
 
 ---
 
 ## Related
 
-* Previous generation: [Mido191020/bayan](https://github.com/Mido191020/bayan) (`v0.4.2`)
-* Security advisories & reporting: [SECURITY.md](./SECURITY.md)
-* Contributing & CLA: [CONTRIBUTING.md](./CONTRIBUTING.md) · [CLA.md](./CLA.md)
+- Stable Windows v1 CLI: [Mido191020/bayan](https://github.com/Mido191020/bayan) (`v0.4.2`)
+- Security advisories & reporting: [SECURITY.md](./SECURITY.md)
+- Contributing & Policies: [CONTRIBUTING.md](./CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) · [AI_POLICY.md](./AI_POLICY.md)

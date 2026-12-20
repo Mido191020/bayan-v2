@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 202" role="img" aria-labelledby="title desc">
+  <title id="title">Bayan v2 WASM rendering of a mixed Arabic and Latin line</title>
+  <desc id="desc">The input means “README.md has been updated”. A left-to-right terminal displays isolated Arabic letters in input order. Bayan joins and reorders the Arabic while preserving the file name.</desc>
+  <rect width="880" height="202" rx="12" fill="#111922"/>
+  <path d="M26 101H854" stroke="#344250"/>
+  <g font-family="system-ui, sans-serif" font-size="18" font-weight="600">
+    <text x="30" y="58" fill="#c4cdd8">Without shaping</text>
+    <text x="30" y="159" fill="#6fe6b3">Bayan v2 · WASM</text>
+  </g>
+  <g fill="#f1f6fb" font-size="32" font-family="'Courier New', 'DejaVu Sans Mono', monospace">
+    <!-- One isolated character per cell, in the original UTF-8 input order. -->
+    <g id="input">
+      <text x="295" y="61">ت</text>
+      <text x="317" y="61">م</text>
+      <text x="361" y="61">ت</text>
+      <text x="383" y="61">ح</text>
+      <text x="405" y="61">د</text>
+      <text x="427" y="61">ي</text>
+      <text x="449" y="61">ث</text>
+      <text x="493" y="61">ا</text>
+      <text x="515" y="61">ل</text>
+      <text x="537" y="61">م</text>
+      <text x="559" y="61">ل</text>
+      <text x="581" y="61">ف</text>
+      <text x="625" y="61">R</text>
+      <text x="647" y="61">E</text>
+      <text x="669" y="61">A</text>
+      <text x="691" y="61">D</text>
+      <text x="713" y="61">M</text>
+      <text x="735" y="61">E</text>
+      <text x="757" y="61">.</text>
+      <text x="779" y="61">m</text>
+      <text x="801" y="61">d</text>
+    </g>
+    <!-- Actual bayan_render_line output at 80 columns, flags 0. Prevent a second bidi pass. -->
+    <text id="output" x="295" y="162" direction="ltr" unicode-bidi="bidi-override">README.md ﻒﻠﻤﻟﺍ ﺚﻳﺪﺤﺗ ﻢﺗ</text>
+  </g>
+</svg>

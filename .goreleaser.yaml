@@ -7,7 +7,10 @@ env:
 
 before:
   hooks:
-    - go-winres make --in cmd/bayan-v2/winres/winres.json --out cmd/bayan-v2/rsrc
+    - >-
+      go-winres make --in cmd/bayan-v2/winres/winres.json --out cmd/bayan-v2/rsrc
+      --arch amd64,arm64
+      --file-version={{.RawVersion}}.0 --product-version={{.RawVersion}}.0
 
 builds:
   - id: bayan-unix
@@ -56,11 +59,11 @@ sboms:
 signs:
   - cmd: cosign
     artifacts: checksum
+    signature: "${artifact}.sigstore.json"
     args:
       - "sign-blob"
       - "--yes"
-      - "--output-signature=${signature}"
-      - "--output-certificate=${certificate}"
+      - "--bundle=${signature}"
       - "${artifact}"
 
 checksum:

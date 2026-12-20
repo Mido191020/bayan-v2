@@ -1,0 +1,35 @@
+name: RTL / BiDi Rendering Bug
+description: Report an Arabic, Persian, Urdu, Kurdish, Pashto, Sindhi, Uyghur, Jawi, or mixed BiDi rendering issue in Bayan v2
+title: "[RTL Bug]: "
+labels: ["bug", "bidi"]
+body:
+  - type: textarea
+    id: logical_input
+    attributes:
+      label: Raw Logical Input
+      description: Paste the exact UTF-8 logical text (or minimal reproducer) that rendered incorrectly.
+      placeholder: "Example: تم تحديث الملف README.md بنجاح."
+    validations:
+      required: true
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs. Actual Output
+      description: Describe what you expected to see vs. what appeared (screenshots welcome).
+    validations:
+      required: true
+  - type: input
+    id: terminal_font
+    attributes:
+      label: Terminal & Font
+      description: Which terminal emulator and font (including Arabic fallback) are you using?
+      placeholder: "e.g., Windows Terminal + Noto Sans Mono (or Cascadia Mono + Courier New fallback)"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: "`bayan-v2 doctor` Output"
+      description: Run `bayan-v2 doctor` and paste the output below.
+    validations:
+      required: false
