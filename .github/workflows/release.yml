@@ -42,31 +42,85 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Validate manual release tag
-        if: github.event_name == 'workflow_dispatch'
+      - name: Resolve immutable release commit SHA
+        id: resolve
         shell: bash
         env:
-          TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          RELEASE_PLEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Expected a release tag like v0.2.0"
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ ! "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Expected a release tag like v0.2.0"
+              exit 1
+            fi
+            TARGET_REF="refs/tags/${INPUT_TAG}"
+          elif [[ -n "$RELEASE_PLEASE_TAG" ]]; then
+            TARGET_REF="refs/tags/${RELEASE_PLEASE_TAG}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TARGET_REF="$GITHUB_REF"
+          else
+            echo "::error::No release tag ref available to resolve"
             exit 1
           fi
+
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          REMOTE_OUT="$(git -c "http.${SERVER_URL}/.extraheader=${AUTH_HEADER}" \
+            ls-remote --tags "${SERVER_URL}/${REPO}.git" "${TARGET_REF}" "${TARGET_REF}^{}")"
+
+          # Prefer peeled commit SHA for annotated tags (^{}), fall back to lightweight tag SHA.
+          RELEASE_SHA="$(printf '%s\n' "$REMOTE_OUT" | awk '$2 ~ /\^\{\}$/ { print $1; exit }')"
+          if [[ -z "$RELEASE_SHA" ]]; then
+            RELEASE_SHA="$(printf '%s\n' "$REMOTE_OUT" | awk -v target="$TARGET_REF" '$2 == target { print $1; exit }')"
+          fi
+
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Failed to resolve ${TARGET_REF} to an immutable 40-char commit SHA (got: '${RELEASE_SHA}')"
+            exit 1
+          fi
+
+          echo "ref=${TARGET_REF}" >> "$GITHUB_OUTPUT"
+          echo "sha=${RELEASE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Resolved ${TARGET_REF} -> ${RELEASE_SHA}"
 
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ inputs.tag || needs.release-please.outputs.tag_name || github.ref }}
+          ref: ${{ steps.resolve.outputs.sha }}
           fetch-depth: 0
+
+      - name: Verify checked-out commit matches resolved SHA
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ steps.resolve.outputs.sha }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          RESOLVED_REF: ${{ steps.resolve.outputs.ref }}
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(git rev-parse HEAD)"
+          if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Checked-out SHA ${ACTUAL_SHA} does not match resolved release SHA ${EXPECTED_SHA}"
+            exit 1
+          fi
+          if [[ "$ACTUAL_SHA" != "$WORKFLOW_SHA" ]]; then
+            echo "::notice::Release ref ${RESOLVED_REF} resolved to ${ACTUAL_SHA} (workflow trigger SHA: ${WORKFLOW_SHA})"
+          fi
+          echo "Verified checkout HEAD == ${ACTUAL_SHA}"
 
       - name: Use main's GoReleaser config for manual backfills
         if: github.event_name == 'workflow_dispatch'
         run: git show origin/main:.goreleaser.yaml > "$RUNNER_TEMP/backfill.yaml"
 
-      - name: Setup Go 1.26
+      - name: Setup Go 1.27.5
         uses: actions/setup-go@d35c59abb061a4a6b38e8c5600a4981c1545941c # v5.5.0
         with:
-          go-version: "1.26"
+          go-version: "1.27.5"
           cache: true
 
       - name: Install Syft SBOM generator
@@ -85,9 +139,12 @@ jobs:
           args: release --clean --config ${{ github.event_name == 'workflow_dispatch' && format('{0}/backfill.yaml', runner.temp) || '.goreleaser.yaml' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_SHA: ${{ steps.resolve.outputs.sha }}
 
       - name: Attest SLSA Level 3 Build Provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        env:
+          RELEASE_SHA: ${{ steps.resolve.outputs.sha }}
         with:
           subject-path: |
             dist/*.tar.gz
