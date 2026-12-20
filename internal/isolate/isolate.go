@@ -22,11 +22,15 @@ func (iso *Isolator) ProcessLine(line string) string {
 	trimmed := strings.TrimSpace(line)
 	if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 		ch := rune(trimmed[0])
+		n := 0
+		for n < len(trimmed) && rune(trimmed[n]) == ch {
+			n++
+		}
 		if !iso.InFence {
 			iso.InFence = true
 			iso.FenceChar = ch
-			iso.FenceLen = 3
-		} else if iso.FenceChar == ch {
+			iso.FenceLen = uint32(n)
+		} else if iso.FenceChar == ch && uint32(n) >= iso.FenceLen {
 			iso.InFence = false
 			iso.FenceChar = 0
 			iso.FenceLen = 0
