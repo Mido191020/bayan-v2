@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.1](https://github.com/Mido191020/bayan-v2/compare/v0.2.0...v0.2.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **ci:** pin release provenance SHA and Go 1.27.5 (M-5, L-2) ([#34](https://github.com/Mido191020/bayan-v2/issues/34)) ([67ef749](https://github.com/Mido191020/bayan-v2/commit/67ef7493aff899056aa99319437bf76ebfb4b8a5))
+* **ci:** pin release SHA and Go 1.27.5 for GO-2026-7038 ([#31](https://github.com/Mido191020/bayan-v2/issues/31)) ([f400158](https://github.com/Mido191020/bayan-v2/commit/f400158fe56244556b8d5455dcd0b66dac86054e))
+* **core:** VT500 transitions, idempotent fence state, isolate/security/CLI/width (E-1..E-7, F-1..F-3) ([#35](https://github.com/Mido191020/bayan-v2/issues/35)) ([36ddbc0](https://github.com/Mido191020/bayan-v2/commit/36ddbc0eced7b498ddaf58fcb205db489b9ddc2f))
+* harden renderer fence/sync state and WASM sanitizer (Phase 3) ([#18](https://github.com/Mido191020/bayan-v2/issues/18)) ([adc1b71](https://github.com/Mido191020/bayan-v2/commit/adc1b71432d008a66a06e225c27be03757d716f7))
+* harden terminal query filtering and PTY startup and resize (Phase 2) ([#17](https://github.com/Mido191020/bayan-v2/issues/17)) ([eeb4dff](https://github.com/Mido191020/bayan-v2/commit/eeb4dff2f17a34b6dd17f3b0be1e6d27fcbd90af))
+* **security:** ConPTY LookPath, O(N) NSM/SGR & OSC 8 scrollback budget (H-2, M-2, M-3, M-4) ([#33](https://github.com/Mido191020/bayan-v2/issues/33)) ([71dfb81](https://github.com/Mido191020/bayan-v2/commit/71dfb819fce0c641ad42de72d76111558f8c657b))
+* **security:** fail-closed PassthroughSanitizer, WASM sanitize|preserve & OSC abort recovery (H-1, M-1, L-1) ([#32](https://github.com/Mido191020/bayan-v2/issues/32)) ([eeb94b2](https://github.com/Mido191020/bayan-v2/commit/eeb94b216c4b381ec1ba6bad0ecb9dbbe93cf450))
+* trigger release artifacts after release-please ([0b021c9](https://github.com/Mido191020/bayan-v2/commit/0b021c9175c38684639018a07163005ce7ad17da))
+
 ## [0.2.0](https://github.com/Mido191020/bayan-v2/compare/v0.1.1...v0.2.0) (2026-12-18)
 
 
