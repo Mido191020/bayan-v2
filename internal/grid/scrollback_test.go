@@ -78,3 +78,22 @@ func TestScrollbackMaxScrollZero(t *testing.T) {
 		t.Fatalf("MaxScroll=0 retained %d row(s), ScrollbackBytes=%d", len(g.Scrollback), g.ScrollbackBytes)
 	}
 }
+
+func TestScrollbackClearZeroesBackingArray(t *testing.T) {
+	g := New(10, 4)
+	g.ScrollUp(1)
+	g.ScrollUp(1)
+	g.EraseInDisplay(3)
+	for i, row := range g.Scrollback[:cap(g.Scrollback)] {
+		if row != nil {
+			t.Fatalf("EraseInDisplay(3) left non-nil Scrollback[%d] backing reference", i)
+		}
+	}
+	g.ScrollUp(1)
+	g.Reset()
+	for i, row := range g.Scrollback[:cap(g.Scrollback)] {
+		if row != nil {
+			t.Fatalf("Reset() left non-nil Scrollback[%d] backing reference", i)
+		}
+	}
+}

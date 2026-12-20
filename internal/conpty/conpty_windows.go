@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,10 +79,36 @@ func resolveExecutable(cmd string) (string, error) {
 	return abs, nil
 }
 
+func environmentBlock(env []string) ([]uint16, error) {
+	if len(env) == 0 {
+		return nil, nil
+	}
+	entries := slices.Clone(env)
+	name := func(entry string) string {
+		// Drive-specific entries can start with "=".
+		key, _, _ := strings.Cut(strings.TrimPrefix(entry, "="), "=")
+		return strings.ToUpper(key)
+	}
+	slices.SortStableFunc(entries, func(a, b string) int { return strings.Compare(name(a), name(b)) })
+	var block []uint16
+	for _, entry := range entries {
+		encoded, err := windows.UTF16FromString(entry)
+		if err != nil || entry == "" {
+			return nil, errors.New("conpty: invalid environment entry")
+		}
+		block = append(block, encoded...)
+	}
+	return append(block, 0), nil
+}
+
 // Start launches cfg.Command attached to a Windows ConPTY pseudo-console.
 func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 	if cfg.Command == "" {
 		return nil, errors.New("conpty: empty command")
+	}
+	envBlock, err := environmentBlock(cfg.Env)
+	if err != nil {
+		return nil, err
 	}
 	appPath, err := resolveExecutable(cfg.Command)
 	if err != nil {
@@ -122,8 +150,20 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 	}
 
 	var attrSize uintptr
-	_, _, _ = procInitializeProcThreadAttr.Call(0, 1, 0, uintptr(unsafe.Pointer(&attrSize))) // #nosec G103 -- typed storage passed to the synchronous Win32 API.
+	_, _, probeErr := procInitializeProcThreadAttr.Call(0, 1, 0, uintptr(unsafe.Pointer(&attrSize))) // #nosec G103 -- typed storage passed to the synchronous Win32 API.
+	if attrSize == 0 {
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("conpty: attribute list size: %w", probeErr)
+	}
 	attrBuf := make([]byte, attrSize)
+	// The list lives in Go memory. The pseudoconsole attribute itself
+	// is an opaque handle passed by value, not a pointer to hpc.
+	var pin runtime.Pinner
+	pin.Pin(&attrBuf[0])
+	defer pin.Unpin()
+	defer runtime.KeepAlive(attrBuf)
 	attrList := unsafe.Pointer(&attrBuf[0])                                                                      // #nosec G103 -- typed storage passed to the synchronous Win32 API.
 	ok, _, err := procInitializeProcThreadAttr.Call(uintptr(attrList), 1, 0, uintptr(unsafe.Pointer(&attrSize))) // #nosec G103 -- typed storage passed to the synchronous Win32 API.
 	if ok == 0 {
@@ -172,7 +212,14 @@ func Start(ctx context.Context, cfg pty.Config) (pty.Session, error) {
 
 	var pi windows.ProcessInformation
 	flags := uint32(extendedStartupinfoPresent | createSuspended)
-	if err := windows.CreateProcess(appNamePtr, cmdLinePtr, nil, nil, false, flags, nil, nil, &siEx.StartupInfo, &pi); err != nil {
+	var env *uint16
+	if len(envBlock) > 0 {
+		flags |= windows.CREATE_UNICODE_ENVIRONMENT
+		env = &envBlock[0]
+	}
+	err = windows.CreateProcess(appNamePtr, cmdLinePtr, nil, nil, false, flags, env, nil, &siEx.StartupInfo, &pi)
+	runtime.KeepAlive(envBlock)
+	if err != nil {
 		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
 		_ = windows.CloseHandle(inWrite)
 		_ = windows.CloseHandle(outRead)

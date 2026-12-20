@@ -502,6 +502,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 		if mode == 3 {
 			g.scrollMarks = nil
 			g.scrollLinkBytes = nil
+			clear(g.Scrollback)
 			g.Scrollback = g.Scrollback[:0]
 			g.ScrollbackBytes = 0
 		}
@@ -564,6 +565,7 @@ func (g *Grid) Reset() {
 	g.RightMargin = g.Cols - 1
 	g.scrollMarks = nil
 	g.scrollLinkBytes = nil
+	clear(g.Scrollback)
 	g.Scrollback = g.Scrollback[:0]
 	g.ScrollbackBytes = 0
 	for r := 0; r < g.Rows; r++ {
