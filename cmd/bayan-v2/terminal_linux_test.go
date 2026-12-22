@@ -39,9 +39,13 @@ func TestProxyTerminal(t *testing.T) {
 			t.Setenv("BAYAN_TEST_PTY_CHILD", tc.name)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "script", "-q", "-c", `exec "$BAYAN_TEST_BIN" -test.run=^TestProxyTerminal$`, "/dev/null")
+			cmd := exec.CommandContext(ctx, "script", "-q", "-e", "-c", `exec "$BAYAN_TEST_BIN" -test.run=^TestProxyTerminal$`, "/dev/null")
 			out, err := cmd.CombinedOutput()
-			if err != nil {
+			if tc.name == "failure" {
+				if err == nil {
+					t.Fatalf("expected non-zero exit for %s, got nil (out=%q)", tc.name, out)
+				}
+			} else if tc.name != "SIGTERM" && err != nil {
 				t.Fatalf("%v: %q", err, out)
 			}
 			const start = "\x1b[8l\x1b[1 k"

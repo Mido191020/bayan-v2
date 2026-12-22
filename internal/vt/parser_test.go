@@ -21,11 +21,18 @@ func TestChunkInvariance(t *testing.T) {
 			}
 			p.Feed(payload[i:end])
 		}
-		got := g.RowRunes(0, nil)
+		got0 := string(g.RowRunes(0, nil))
+		got1 := string(g.RowRunes(1, nil))
+		if got0 != "Hello \u0633\u0644\u0627\u0645" {
+			t.Fatalf("chunk %d row 0 = %q, want %q", c, got0, "Hello \u0633\u0644\u0627\u0645")
+		}
+		if got1 != "Line2" {
+			t.Fatalf("chunk %d row 1 = %q, want %q", c, got1, "Line2")
+		}
 		if idx == 0 {
-			baseline = got
-		} else if string(got) != string(baseline) {
-			t.Fatalf("chunk %d mismatch: %q != %q", c, string(got), string(baseline))
+			baseline = []rune(got0)
+		} else if got0 != string(baseline) {
+			t.Fatalf("chunk %d mismatch: %q != %q", c, got0, string(baseline))
 		}
 	}
 }
@@ -85,5 +92,11 @@ func FuzzVTParser(f *testing.F) {
 		g := grid.New(80, 24)
 		p := NewParser(g)
 		p.Feed(bytes.Clone(data))
+		if g.CursorX < 0 || g.CursorX >= g.Cols || g.CursorY < 0 || g.CursorY >= g.Rows {
+			t.Fatalf("cursor out of bounds: (%d,%d) in %dx%d", g.CursorX, g.CursorY, g.Cols, g.Rows)
+		}
+		for y := 0; y < g.Rows; y++ {
+			_ = g.RowRunes(y, nil)
+		}
 	})
 }

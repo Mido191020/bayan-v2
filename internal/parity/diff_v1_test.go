@@ -36,8 +36,7 @@ func TestDifferentialV1Parity(t *testing.T) {
 			v1Raw, err := cmd.Output()
 			v1Dur := time.Since(t1Start)
 			if err != nil {
-				t.Logf("%s: v1 err=%v (v1=%v, v2=%v)", fx.ID, err, v1Dur, v2Dur)
-				return
+				t.Fatalf("%s: v1 err=%v (v1=%v, v2=%v)", fx.ID, err, v1Dur, v2Dur)
 			}
 			v1Out := bytes.TrimRight(v1Raw, "\r\n\x00 ")
 			diff := !bytes.Equal(v1Out, v2Out)

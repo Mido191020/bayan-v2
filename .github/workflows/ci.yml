@@ -38,7 +38,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
-          args: --new-from-rev=origin/main
+          args: ${{ github.event_name == 'pull_request' && '--new-from-rev=origin/main' || '' }}
 
       - name: Run go-arch-lint
         shell: bash
@@ -100,26 +100,48 @@ jobs:
             exit 1
           fi
           PY=$(command -v python3 || command -v python)
-          if "$PY" -c "import yaml" 2>/dev/null; then
-          "$PY" -c '
-          import sys, yaml
-          cfg = yaml.safe_load(open(".goreleaser.yaml", encoding="utf-8"))
-          bad = ("-s", "-w", "upx", "garble")
-          for b in cfg.get("builds", []):
-              if "windows" in b.get("goos", []):
-                  vals = []
-                  for k in ("ldflags", "flags", "hooks"):
-                      v = b.get(k, [])
-                      vals.extend(v if isinstance(v, list) else [str(v)])
-                  joined = " ".join(str(x) for x in vals).lower()
-                  if any(tok in joined for tok in bad):
-                      bid = b.get("id")
-                      sys.exit(f"ERROR: Forbidden Windows strip/pack flag in .goreleaser.yaml build {bid} (C30)")
-          for u in cfg.get("upx", []):
-              if "windows" in u.get("goos", []) or not u.get("goos"):
-                  sys.exit("ERROR: Forbidden top-level upx for Windows in .goreleaser.yaml (C30)")
-          '
+          if [ -z "$PY" ]; then
+            echo "ERROR: python3/python not found for C30 .goreleaser.yaml check"
+            exit 1
           fi
+          "$PY" -c '
+          import re, sys
+          raw = open(".goreleaser.yaml", encoding="utf-8").read()
+          bad = ("-s", "-w", "upx", "garble")
+          try:
+              import yaml
+              cfg = yaml.safe_load(raw)
+              for b in cfg.get("builds", []):
+                  if "windows" in b.get("goos", []):
+                      vals = []
+                      for k in ("ldflags", "flags", "hooks"):
+                          v = b.get(k, [])
+                          vals.extend(v if isinstance(v, list) else [str(v)])
+                      joined = " ".join(str(x) for x in vals).lower()
+                      if any(tok in joined for tok in bad):
+                          sys.exit(f"ERROR: Forbidden Windows strip/pack flag in .goreleaser.yaml build {b.get(\"id\")} (C30)")
+              for u in cfg.get("upx", []):
+                  if "windows" in u.get("goos", []) or not u.get("goos"):
+                      sys.exit("ERROR: Forbidden top-level upx for Windows in .goreleaser.yaml (C30)")
+          except ImportError:
+              # Fail-closed stdlib fallback when PyYAML is not installed.
+              lines = [re.sub(r"#.*$", "", ln) for ln in raw.splitlines()]
+              section = ""
+              in_win = False
+              for ln in lines:
+                  if re.match(r"^[a-zA-Z0-9_-]+:", ln):
+                      section = ln.split(":", 1)[0].strip()
+                      in_win = False
+                      if section == "upx":
+                          sys.exit("ERROR: Forbidden top-level upx section in .goreleaser.yaml (C30)")
+                  elif section == "builds":
+                      if re.match(r"^\s*-\s+id:", ln):
+                          in_win = False
+                      if re.search(r"\bwindows\b", ln):
+                          in_win = True
+                      if in_win and any(re.search(r"(?:^|\s)" + re.escape(t) + r"(?:$|\s)", ln.lower()) for t in bad):
+                          sys.exit("ERROR: Forbidden Windows strip/pack flag in .goreleaser.yaml (C30)")
+          '
           if find . -name '*.ps1' -exec grep -iH '\bsetx\b' {} + | grep -q .; then
             echo "ERROR: Forbidden setx usage in PowerShell script"
             exit 1

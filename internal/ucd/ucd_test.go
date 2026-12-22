@@ -82,3 +82,27 @@ func TestAllocsUCD(t *testing.T) {
 		t.Fatalf("expected 0 allocs/op, got %v", allocs)
 	}
 }
+
+func TestLookupMirrorAndBracket(t *testing.T) {
+	if m, ok := LookupMirror('('); !ok || m != ')' {
+		t.Fatalf("LookupMirror('(') = (%U, %v), want (')', true)", m, ok)
+	}
+	if m, ok := LookupMirror('['); !ok || m != ']' {
+		t.Fatalf("LookupMirror('[') = (%U, %v), want (']', true)", m, ok)
+	}
+	if _, ok := LookupMirror('A'); ok {
+		t.Fatal("LookupMirror('A') should be false")
+	}
+	if _, ok := LookupMirror(0xFD3E); ok {
+		t.Fatal("LookupMirror(U+FD3E) should be false (B5)")
+	}
+	if bt, paired := LookupBracket('('); bt != BracketOpen || paired != ')' {
+		t.Fatalf("LookupBracket('(') = (%d, %U), want (BracketOpen, ')')", bt, paired)
+	}
+	if bt, paired := LookupBracket(']'); bt != BracketClose || paired != '[' {
+		t.Fatalf("LookupBracket(']') = (%d, %U), want (BracketClose, '[')", bt, paired)
+	}
+	if bt, _ := LookupBracket(0xFD3E); bt != BracketNone {
+		t.Fatalf("LookupBracket(U+FD3E) = %d, want BracketNone (B5)", bt)
+	}
+}
