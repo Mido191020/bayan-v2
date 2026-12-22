@@ -34,7 +34,15 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "=== 6. C30 Windows build-flag & env check ==="
-    python -c "import yaml, sys; d=yaml.safe_load(open('.goreleaser.yaml')); bad=[b.get('id') for b in d.get('builds',[]) if 'windows' in b.get('goos',[]) and any('-s -w' in str(x) for x in b.get('ldflags',[]))]; sys.exit(1 if bad else 0)"
+    python -c "import re, sys; raw=open('.goreleaser.yaml', encoding='utf-8').read(); bad=('-s','-w','upx','garble'); lines=[re.sub(r'#.*$','',l) for l in raw.splitlines()]; sec=''; win=False
+for l in lines:
+ if re.match(r'^[a-zA-Z0-9_-]+:', l):
+  sec=l.split(':',1)[0].strip(); win=False
+  if sec=='upx': sys.exit(1)
+ elif sec=='builds':
+  if re.match(r'^\s*-\s+id:', l): win=False
+  if re.search(r'\bwindows\b', l): win=True
+  if win and any(re.search(r'(?:^|\s)'+re.escape(t)+r'(?:$|\s)', l.lower()) for t in bad): sys.exit(1)"
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "=== 7. 6-target CGO_ENABLED=0 cross-compilation + wasip1/wasm L1 ==="

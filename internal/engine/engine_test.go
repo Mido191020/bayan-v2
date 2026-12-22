@@ -27,12 +27,35 @@ func TestDoctorEnvAllowlist(t *testing.T) {
 }
 
 func TestBypassGuardsAndExitCodes(t *testing.T) {
-	t.Setenv("BAYAN_ACTIVE", "1")
-	eng := New()
-	code, err := eng.Run(context.Background(), RunConfig{Cols: 80, Rows: 24})
-	if err != nil || code != 0 {
-		t.Fatalf("expected (0, nil) on BAYAN_ACTIVE=1, got (%d, %v)", code, err)
-	}
+	t.Run("BAYAN_ACTIVE=1", func(t *testing.T) {
+		t.Setenv("BAYAN_ACTIVE", "1")
+		eng := New()
+		code, err := eng.Run(context.Background(), RunConfig{Cols: 80, Rows: 24})
+		if err != nil || code != 0 {
+			t.Fatalf("expected (0, nil) on BAYAN_ACTIVE=1, got (%d, %v)", code, err)
+		}
+	})
+	t.Run("TERM=dumb", func(t *testing.T) {
+		t.Setenv("BAYAN_ACTIVE", "")
+		t.Setenv("TERM", "dumb")
+		eng := New()
+		code, err := eng.Run(context.Background(), RunConfig{Cols: 80, Rows: 24})
+		if err != nil || code != 0 {
+			t.Fatalf("expected (0, nil) on TERM=dumb, got (%d, %v)", code, err)
+		}
+	})
+	t.Run("non-zero exit without PTY", func(t *testing.T) {
+		t.Setenv("BAYAN_ACTIVE", "1")
+		eng := New()
+		code, err := eng.Run(context.Background(), RunConfig{
+			Cols: 80,
+			Rows: 24,
+			Args: []string{"/nonexistent-bayan-binary-for-test"},
+		})
+		if err == nil || code == 0 {
+			t.Fatalf("expected non-zero exit & error for missing binary, got (%d, %v)", code, err)
+		}
+	})
 }
 
 func TestConPTYQuoteAndMockSession(t *testing.T) {
@@ -159,8 +182,22 @@ func TestRunConfigDirOverride(t *testing.T) {
 	if ltrOut == rtlOut {
 		t.Fatalf("expected --dir=ltr and --dir=rtl to produce different visual order, both got %q", ltrOut)
 	}
-	// In LTR, "abc " precedes shaped Arabic; in RTL, shaped Arabic precedes "abc "
-	if !strings.Contains(ltrOut, "abc ") {
-		t.Fatalf("expected LTR output to contain %q, got %q", "abc ", ltrOut)
+	firstArabic := func(s string) int {
+		for i, r := range s {
+			if (r >= 0x0600 && r <= 0x06FF) || (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) {
+				return i
+			}
+		}
+		return -1
+	}
+	ltrABC := strings.Index(ltrOut, "abc")
+	ltrAr := firstArabic(ltrOut)
+	if ltrABC < 0 || ltrAr < 0 || ltrABC >= ltrAr {
+		t.Fatalf("expected LTR to place 'abc' before Arabic (abc=%d, ar=%d): %q", ltrABC, ltrAr, ltrOut)
+	}
+	rtlABC := strings.Index(rtlOut, "abc")
+	rtlAr := firstArabic(rtlOut)
+	if rtlABC < 0 || rtlAr < 0 || rtlAr >= rtlABC {
+		t.Fatalf("expected RTL to place Arabic before 'abc' (ar=%d, abc=%d): %q", rtlAr, rtlABC, rtlOut)
 	}
 }
