@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"testing"
+	"unsafe"
 )
 
 func TestControlStringBound(t *testing.T) {
@@ -98,5 +99,114 @@ func TestFilterDeliveryError(t *testing.T) {
 		if f.Flush() != want {
 			t.Fatal("lost sticky error")
 		}
+	}
+}
+
+type aliasingCheckWriter struct {
+	dst   *bytes.Buffer
+	check func([]byte)
+}
+
+func (w *aliasingCheckWriter) Write(p []byte) (int, error) {
+	w.check(p)
+	return w.dst.Write(p)
+}
+
+type failNthWriter struct {
+	failOn int
+	calls  int
+	err    error
+	buf    bytes.Buffer
+}
+
+func (w *failNthWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls == w.failOn {
+		return 0, w.err
+	}
+	return w.buf.Write(p)
+}
+
+func TestFilterSeparatorAliasingAndDeliveryError(t *testing.T) {
+	seps := []struct {
+		name string
+		sep  string
+	}{
+		{"NEL", "\u0085"},
+		{"LS", "\u2028"},
+		{"PS", "\u2029"},
+	}
+	for _, tc := range seps {
+		t.Run(tc.name+"/normal", func(t *testing.T) {
+			in := "אב" + tc.sep + "גד" + tc.sep + "הו"
+			want := "בא" + tc.sep + "דג" + tc.sep + "וה"
+			var out bytes.Buffer
+			var f *FilterWriter
+			checkW := &aliasingCheckWriter{
+				dst: &out,
+				check: func(p []byte) {
+					if len(p) == 0 || cap(f.buf) == 0 {
+						return
+					}
+					if string(p) != tc.sep {
+						return
+					}
+					full := f.buf[:cap(f.buf)]
+					lo := uintptr(unsafe.Pointer(&full[0]))
+					hi := lo + uintptr(len(full))
+					ptr := uintptr(unsafe.Pointer(&p[0]))
+					if ptr >= lo && ptr < hi {
+						t.Fatalf("separator %s slice aliases FilterWriter.buf", tc.name)
+					}
+				},
+			}
+			f = NewFilterWriter(checkW)
+			for i := 0; i < len(in); i++ {
+				if _, err := f.Write([]byte{in[i]}); err != nil {
+					t.Fatalf("write[%d]: %v", i, err)
+				}
+			}
+			if err := f.Flush(); err != nil {
+				t.Fatalf("flush: %v", err)
+			}
+			if out.String() != want {
+				t.Fatalf("got %q, want %q", out.String(), want)
+			}
+		})
+		for _, failOn := range []int{1, 2} {
+			t.Run(tc.name+"/fail", func(t *testing.T) {
+				w := &failNthWriter{failOn: failOn, err: io.ErrClosedPipe}
+				f := NewFilterWriter(w)
+				in := []byte("אב" + tc.sep + "גד")
+				n, err := f.Write(in)
+				if err != io.ErrClosedPipe {
+					t.Fatalf("failOn=%d: expected ErrClosedPipe, got n=%d err=%v", failOn, n, err)
+				}
+				if f.Flush() != io.ErrClosedPipe {
+					t.Fatalf("failOn=%d: lost sticky error", failOn)
+				}
+			})
+		}
+	}
+}
+
+func TestFilterTextRunBound(t *testing.T) {
+	var out bytes.Buffer
+	f := NewFilterWriter(&out)
+	// Write > 1 MiB of multi-byte Arabic without any newline or control byte.
+	chunk := bytes.Repeat([]byte("سلام"), 512) // 4096 bytes
+	for range 300 {                           // ~1.2 MiB
+		if _, err := f.Write(chunk); err != nil {
+			t.Fatalf("Write failed: %v", err)
+		}
+		if len(f.buf) > 1<<20+4 {
+			t.Fatalf("unbounded textRun buffer grew to %d bytes", len(f.buf))
+		}
+	}
+	if err := f.Flush(); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	if bytes.Contains(out.Bytes(), []byte("\ufffd")) {
+		t.Fatal("textRun cap split a valid UTF-8 sequence into U+FFFD")
 	}
 }
