@@ -32,6 +32,11 @@ var bufPool = sync.Pool{
 // Renderer renders a Grid into ANSI/UTF-8 bytes using pooled *[]byte buffers.
 type Renderer struct {
 	fragmentIDs    map[uint64]string
+	linkReserved   map[string]bool
+	linkFirst      map[uint64]int
+	linkWrapped    map[uint64]int
+	linkNext       map[uint64]string
+	linkFragments  map[uint64]int
 	syncTimer      *time.Timer
 	OnSyncEnd      func()
 	rowBuf         []rune
@@ -47,6 +52,7 @@ type Renderer struct {
 	syncGen        uint64
 	A11yMode       bool
 	ExplicitBypass bool
+	NoColor        bool
 	Dir            bidi.ParagraphDir
 	syncActive     bool
 }
@@ -236,7 +242,11 @@ func (r *Renderer) RenderANSI(g *grid.Grid, dst []byte) []byte {
 		dst = r.appendVisualRow(dst, row, &state, paragraph.forRow(g, y, r))
 	}
 	g.ClearDirty()
-	r.fragmentIDs = state.generated
+	if state.generated != nil {
+		r.fragmentIDs, r.linkNext = state.generated, r.fragmentIDs
+	} else {
+		clear(r.fragmentIDs)
+	}
 	return dst
 }
 
@@ -274,6 +284,7 @@ type ansiState struct {
 	fragments map[uint64]int
 	style     unique.Handle[grid.Style]
 	link      unique.Handle[grid.Hyperlink]
+	noColor   bool
 }
 
 // Avoid indexing the full screen when no anonymous link needs rendering.
@@ -294,37 +305,57 @@ func hasDirtySpan(g *grid.Grid) bool {
 // Retain generated IDs only for visible spans, including clean rows.
 // A later write can turn a previously painted single-row link into a wrap.
 func (r *Renderer) frameLinks(g *grid.Grid) ansiState {
-	var state ansiState
+	state := ansiState{noColor: r.NoColor, fragments: r.linkFragments}
 	if len(r.fragmentIDs) == 0 && !hasDirtySpan(g) {
 		return state
 	}
-	state.reserved = make(map[string]bool)
-	first := make(map[uint64]int)
+	if r.linkReserved == nil {
+		r.linkReserved = make(map[string]bool)
+		r.linkFirst = make(map[uint64]int)
+		r.linkWrapped = make(map[uint64]int)
+	} else {
+		clear(r.linkReserved)
+		clear(r.linkFirst)
+		clear(r.linkWrapped)
+	}
+	if r.linkNext == nil {
+		r.linkNext = make(map[uint64]string)
+	} else {
+		clear(r.linkNext)
+	}
+	state.reserved = r.linkReserved
+	state.generated = r.linkNext
 	for i, cell := range g.Cells {
 		lk := valueOrZero(cell.Link)
 		if lk.ID != "" {
 			state.reserved[lk.ID] = true
 		}
-		if _, seen := first[lk.Span]; lk.Span != 0 && !seen {
-			first[lk.Span] = i / g.Cols
-		}
-	}
-	state.generated = make(map[uint64]string)
-	for i, cell := range g.Cells {
-		span := valueOrZero(cell.Link).Span
-		if span == 0 {
+		if lk.Span == 0 {
 			continue
 		}
 		y := i / g.Cols
+		if firstY, seen := r.linkFirst[lk.Span]; !seen {
+			r.linkFirst[lk.Span] = y
+		} else if y != firstY {
+			r.linkWrapped[lk.Span] = y
+		}
+	}
+	for span, firstY := range r.linkFirst {
 		old := r.fragmentIDs[span]
 		if old != "" && !state.reserved[old] {
 			state.generated[span] = old
 			continue
 		}
-		if old != "" || y != first[span] {
+		wrapY, wrapped := r.linkWrapped[span]
+		if old != "" || wrapped {
 			state.fragmentID(span)
-			g.MarkDirty(first[span])
-			g.MarkDirty(y)
+			endY := firstY
+			if wrapped && wrapY > endY {
+				endY = wrapY
+			}
+			for y := firstY; y <= endY; y++ {
+				g.MarkDirty(y)
+			}
 		}
 	}
 	return state
@@ -349,7 +380,7 @@ func (state *ansiState) fragmentID(span uint64) string {
 func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src int, ch rune) []byte {
 	if src >= 0 && src < len(cols) {
 		cell := row[cols[src]]
-		if cell.Style != state.style {
+		if !state.noColor && cell.Style != state.style {
 			dst = appendSGR(dst, valueOrZero(cell.Style))
 			state.style = cell.Style
 		}
@@ -404,6 +435,7 @@ func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState
 	}
 	dst = state.endRow(dst)
 	clear(state.fragments)
+	r.linkFragments = state.fragments
 	return dst
 }
 

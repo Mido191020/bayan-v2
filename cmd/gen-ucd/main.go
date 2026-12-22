@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"go/format"
 	"os"
@@ -37,6 +38,8 @@ type runeRange struct {
 }
 
 func main() {
+	outFlag := flag.String("out", "", "output file path for generated tables")
+	flag.Parse()
 	dataDir := findDataDir()
 
 	bidiMap, mnRanges := parseUnicodeData(filepath.Join(dataDir, "UnicodeData.txt"))
@@ -102,7 +105,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "gofmt error: %v\n", err)
 		os.Exit(1)
 	}
-	outPath := findOutPath()
+	outPath := *outFlag
+	if outPath == "" {
+		outPath = findOutPath()
+	}
 	if err := os.WriteFile(outPath, formatted, 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "write %s: %v\n", outPath, err)
 		os.Exit(1)

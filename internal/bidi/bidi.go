@@ -858,15 +858,11 @@ func isRI(r rune) bool {
 	return r >= 0x1F1E6 && r <= 0x1F1FF
 }
 
-// VisualToLogical returns the inverse mapping (visual index -> logical index).
-func VisualToLogical(visual []rune, dir ParagraphDir, scr *Scratch) []int {
+// VisualToLogical returns the visual-to-logical index mapping (out[visualIdx] = logicalIdx).
+func VisualToLogical(logical []rune, dir ParagraphDir, scr *Scratch) []int {
 	if scr == nil {
 		scr = &Scratch{}
 	}
-	_, _ = ReorderLogicalToVisual(visual, dir, scr)
-	inv := make([]int, len(scr.order))
-	for vIdx, lIdx := range scr.order {
-		inv[lIdx] = vIdx
-	}
-	return inv
+	_, _ = ReorderLogicalToVisual(logical, dir, scr)
+	return slices.Clone(scr.order)
 }
