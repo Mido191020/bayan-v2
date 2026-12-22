@@ -86,7 +86,10 @@ func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
 
 	g := grid.New(int(cols), int(rows))
 	parser := vt.NewParser(g)
-	rnd := &render.Renderer{A11yMode: e.cfg.Load().A11yMode}
+	rnd := &render.Renderer{
+		A11yMode: e.cfg.Load().A11yMode,
+		NoColor:  a11yState.NoColor && !a11yState.ForceColor,
+	}
 	if cfg.Dir != "" {
 		rnd.SetDir(cfg.Dir)
 	} else if dir := os.Getenv("BAYAN_DIR"); dir != "" {

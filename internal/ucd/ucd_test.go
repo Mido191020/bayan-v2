@@ -38,6 +38,9 @@ func TestGeneratedTablesSanity(t *testing.T) {
 		{"U+0750 Beh 3-dots = D", 0x0750, BidiAL, JoinD, 1},
 		{"U+0759 Dal 2-dots = R", 0x0759, BidiAL, JoinR, 1},
 		{"U+08A0 Beh V-below = D", 0x08A0, BidiAL, JoinD, 1},
+		{"U+1F3FB Skin Tone Light = width 0", 0x1F3FB, BidiON, JoinU, 0},
+		{"U+1F3FD Skin Tone Medium = width 0", 0x1F3FD, BidiON, JoinU, 0},
+		{"U+1F3FF Skin Tone Dark = width 0", 0x1F3FF, BidiON, JoinU, 0},
 	}
 
 	for _, tc := range cases {
