@@ -30,7 +30,10 @@ func Reorder(text string, dir ParagraphDir) string {
 
 type tokenState uint8
 
-const controlChunk = 4096
+const (
+	controlChunk = 4096
+	maxTextRun   = 1 << 20
+)
 
 const (
 	textRun tokenState = iota
@@ -70,6 +73,10 @@ func (f *FilterWriter) Write(p []byte) (int, error) {
 			if err := f.Flush(); err != nil {
 				return i, err
 			}
+		} else if f.state == textRun && ((len(f.buf) >= maxTextRun && utf8.RuneStart(b)) || len(f.buf) >= maxTextRun+utf8.UTFMax) {
+			if err := f.Flush(); err != nil {
+				return i, err
+			}
 		}
 		f.buf = append(f.buf, b)
 		switch f.state {
@@ -104,12 +111,13 @@ func (f *FilterWriter) consumeText(b byte) {
 	case b == 0x85 || b == 0xa8 || b == 0xa9:
 		r, n := utf8.DecodeLastRune(f.buf)
 		if r == '\u0085' || r == '\u2028' || r == '\u2029' {
-			sep := f.buf[len(f.buf)-n:]
+			var sep [utf8.UTFMax]byte
+			copy(sep[:n], f.buf[len(f.buf)-n:])
 			f.buf = f.buf[:len(f.buf)-n]
 			if err := f.Flush(); err != nil {
 				return
 			}
-			f.emit(sep)
+			f.emit(sep[:n])
 		}
 	}
 }
