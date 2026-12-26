@@ -113,10 +113,10 @@ func (w *aliasingCheckWriter) Write(p []byte) (int, error) {
 }
 
 type failNthWriter struct {
-	failOn int
-	calls  int
 	err    error
 	buf    bytes.Buffer
+	failOn int
+	calls  int
 }
 
 func (w *failNthWriter) Write(p []byte) (int, error) {
