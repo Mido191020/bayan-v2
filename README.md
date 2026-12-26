@@ -18,8 +18,8 @@ Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto
 | **Platforms** | Windows (ConPTY) | Windows (ConPTY), Linux (PTY), macOS (PTY), Browser/WASM |
 | **Scripts** | Arabic | 8 Perso-Arabic scripts (`ar`, `fa`, `ur`, `ckb`, `ps`, `sd`, `ms-Arab`, `ug`) |
 | **BiDi & Shaping** | Practical Arabic shaper + BiDi proxy | Unicode 18.0.0 UAX #9 BiDi + contextual shaper + VT shadow grid |
-| **Developer APIs** | CLI and importable Go packages (`pkg/bidi`, `pkg/shaper`, `pkg/vt`) | CLI (`cmd/bayan-v2`), Go SDK (`pkg/bidi`, `pkg/shaper`), WASM (`cmd/bayan-wasm`) |
-| **Best for** | Ready-to-download Windows `.zip` / `install.ps1` Arabic CLI | Cross-platform shells, 8-script support, new Go SDK integrations, or WASM integration |
+| **Developer APIs** | CLI and importable Go packages (`pkg/bidi`, `pkg/shaper`, `pkg/vt`) | CLI (`cmd/bayan-v2`), Go SDK (`pkg/bidi`, `pkg/shaper`, `pkg/docbidi`), WASM (`cmd/bayan-wasm`, `@bayan/xterm-rtl-addon`) |
+| **Best for** | Ready-to-download Windows `.zip` / `install.ps1` Arabic CLI | Cross-platform shells, 8-script support, Go PDF/invoice/receipt SDK, or zero-CDN browser/WASM integration |
 
 ---
 
@@ -107,13 +107,60 @@ func main() {
 
 `bidi.NewFilterWriter(w)` accepts UTF-8 split across writes, buffers each text run until a line ending or terminal control arrives, and requires `Flush()` after the final write when there is no trailing newline.
 
+### PDF, Invoice & Thermal Receipt SDK (`pkg/docbidi`)
+
+Prepare logical Arabic, Persian, Urdu, and Pashto text for fixed-glyph PDF engines (`fpdf`, `maroto`, `gopdf`, `pdfcpu`) and thermal receipt printers — wrapping logical lines **first**, preserving VAT numbers, SAR/USD amounts, ISO dates, and IBANs, and stripping invisible BiDi controls so fonts never print tofu boxes (`□`):
+
+```go
+package main
+
+import (
+	"fmt"
+
+	"github.com/Mido191020/bayan-v2/pkg/bidi"
+	"github.com/Mido191020/bayan-v2/pkg/docbidi"
+)
+
+func main() {
+	line := docbidi.ShapeLine("الإجمالي شامل الضريبة (15%): SAR 1,250.50 — 2026-12-27", bidi.DirAuto)
+	wrapped := docbidi.WrapAndShape("فاتورة ضريبية مبسطة شركة بيان الرياض", 24, bidi.DirRTL)
+	row := docbidi.FormatReceiptRow("قهوة عربية", "SAR 18.50", 32)
+	fmt.Println(line, wrapped, row)
+}
+```
+
+---
+
+## WebAssembly & Browser Addon (`packages/xterm-rtl-addon`)
+
+Zero-dependency browser & Node ESM + TypeScript adapter on the frozen `wasip1/wasm` ABI (`bayan_version() === 2`, **`p95 < 1 ms/line`** verified on 3-OS CI, zero CDN):
+
+```js
+import {
+  createBayanWasmEngine,
+  BayanXtermRtlAddon,
+  shapeDocumentLine,
+  wrapAndShapeDocument,
+} from "./packages/xterm-rtl-addon/index.mjs";
+
+const engine = await createBayanWasmEngine(wasmBytes);
+const addon = new BayanXtermRtlAddon(engine, { cols: 80 });
+addon.activate(terminal); // xterm.js streaming + alt-screen OSC 52 sanitization
+
+// Also ready for browser/Node PDF generators (pdf-lib, jsPDF):
+const pdfLine = shapeDocumentLine(engine, "الإجمالي (15%): SAR 1,250.50 — 2026-12-27");
+const pdfLines = wrapAndShapeDocument(engine, "فاتورة ضريبية مبسطة شركة بيان الرياض", 24);
+```
+
+Open [`packages/xterm-rtl-addon/demo/index.html`](packages/xterm-rtl-addon/demo/index.html) with a local `bayan.wasm` build for a zero-CDN interactive browser demo.
+
 ---
 
 ## Components
 
-- **Bayan CLI (`cmd/bayan-v2`):** Cross-platform PTY/ConPTY proxy with Job Object cleanup on Windows, `DEC 2026` synchronized-output watchdog, and automatic screen-reader detection (`--a11y`).
-- **Go SDK (`pkg/bidi`, `pkg/shaper`):** Pure-Go UAX #9 BiDi engine and 8-script Perso-Arabic contextual shaper.
-- **WebAssembly Engine ([`cmd/bayan-wasm`](cmd/bayan-wasm)):** Frozen `wasip1/wasm` ABI for browser and `@bayan/xterm-rtl-addon` integration.
+- **Bayan CLI (`cmd/bayan-v2`):** Cross-platform PTY/ConPTY proxy with Job Object cleanup on Windows, `DEC 2026` synchronized-output watchdog, ITU T.416 colon SGR/BCE/IRM, `DECTCEM` cursor restore, bounded shutdown drain, and automatic screen-reader detection (`--a11y`).
+- **Go SDK (`pkg/bidi`, `pkg/shaper`, `pkg/docbidi`):** Pure-Go Unicode 18.0.0 UAX #9 BiDi engine (**861,948** official vectors passing on 3-OS CI), 8-script Perso-Arabic contextual shaper, and document/PDF/receipt formatter.
+- **WebAssembly Engine & Browser Addon ([`cmd/bayan-wasm`](cmd/bayan-wasm), [`packages/xterm-rtl-addon`](packages/xterm-rtl-addon)):** Frozen `wasip1/wasm` ABI (`v2`), xterm.js streaming addon, zero-CDN browser demo, and JS PDF/invoice helpers (`shapeDocumentLine`, `wrapAndShapeDocument`).
 - **Security-First Sanitization (`internal/security`):** Strips `OSC 52 ; c ; ?` clipboard probes, `ENQ` (`0x05`), and `CSI 21 t` window-title queries across chunk boundaries (including alt-screen passthrough), and filters Unicode tags (`U+E0000–U+E007F`) and unbalanced directional overrides at end of line on the normal render path. Alternate-screen output uses only the terminal query filter.
 
 ---
