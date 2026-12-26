@@ -18,9 +18,12 @@ func TestA11yZeroPresentationForms(t *testing.T) {
 		g.PutRune(r, 1, st, lk)
 	}
 	rnd := &Renderer{A11yMode: true}
-	out := rnd.RenderGrid(g, nil)
-	for _, r := range string(out) {
-		if r >= 0xFE70 && r <= 0xFEFF {
+	out := string(rnd.RenderGrid(g, nil))
+	if !strings.Contains(out, "\u0633\u0644\u0627\u0645") {
+		t.Fatalf("A11yMode output missing logical Arabic text: %q", out)
+	}
+	for _, r := range out {
+		if (r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF) {
 			t.Fatalf("A11yMode emitted presentation form %U", r)
 		}
 	}
@@ -91,8 +94,14 @@ func TestRenderANSIMidRowSGRAndOSC8Arabic(t *testing.T) {
 	if !strings.Contains(out, "\x1b[0;32m") {
 		t.Fatalf("expected mid-row SGR 32 in output, got %q", out)
 	}
-	if !strings.Contains(out, "\x1b]8;;https://example.com\x1b\\") {
+	openSeq := "\x1b]8;;https://example.com\x1b\\"
+	closeSeq := "\x1b]8;;\x1b\\"
+	openIdx := strings.Index(out, openSeq)
+	if openIdx < 0 {
 		t.Fatalf("expected mid-row OSC 8 hyperlink in output, got %q", out)
+	}
+	if !strings.Contains(out[openIdx+len(openSeq):], closeSeq) {
+		t.Fatalf("expected OSC 8 closing sequence %q after opening link in output, got %q", closeSeq, out)
 	}
 }
 

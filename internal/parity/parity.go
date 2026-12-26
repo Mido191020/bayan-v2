@@ -20,6 +20,9 @@ func RunChunkedWithDir(input []byte, chunkSize int, a11y bool, dir string) []byt
 
 // RunChunkedWithDirAndSize feeds input in chunks of chunkSize with explicit direction and grid dimensions.
 func RunChunkedWithDirAndSize(input []byte, chunkSize int, a11y bool, dir string, cols, rows int) []byte {
+	if chunkSize <= 0 {
+		chunkSize = 1
+	}
 	if cols <= 0 {
 		cols = 80
 	}

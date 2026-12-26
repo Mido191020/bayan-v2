@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -49,13 +50,22 @@ func TestParityTorture100(t *testing.T) {
 					t.Fatalf("chunk %d logical mismatch for %s:\ngot:  %q\nwant: %q", c, fx.ID, gotLog, wantLog)
 				}
 			}
-			// A11y purity: zero U+FE70..FEFF
+			// A11y purity: must not introduce Forms-A (U+FB50..FDFF) or Forms-B (U+FE70..FEFF)
 			a11yOut := RunChunked([]byte(fx.In), 64, true)
 			for _, r := range string(a11yOut) {
-				if r >= 0xFE70 && r <= 0xFEFF {
+				if ((r >= 0xFB50 && r <= 0xFDFF) || (r >= 0xFE70 && r <= 0xFEFF)) && !strings.ContainsRune(fx.In, r) {
 					t.Fatalf("A11yMode emitted %U in %s", r, fx.ID)
 				}
 			}
 		})
+	}
+}
+
+func TestRunChunkedNonPositiveChunkSize(t *testing.T) {
+	for _, chunkSize := range []int{0, -1, -64} {
+		got := bytes.TrimRight(RunChunked([]byte("Hello"), chunkSize, true), "\n\x00 ")
+		if string(got) != "Hello" {
+			t.Fatalf("chunkSize=%d: got %q, want %q", chunkSize, got, "Hello")
+		}
 	}
 }

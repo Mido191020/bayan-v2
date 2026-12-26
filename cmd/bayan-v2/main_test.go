@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"debug/buildinfo"
 	"errors"
 	"os"
@@ -30,6 +31,8 @@ func TestRedirectedOutput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], append([]string{"-test.run=^TestRedirectedOutput$"}, tc.args...)...)
 			cmd.Env = append(os.Environ(), "BAYAN_TEST_MAIN=1")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
 			out, err := cmd.Output()
 			var exit *exec.ExitError
 			if err != nil && !errors.As(err, &exit) {
@@ -40,6 +43,9 @@ func TestRedirectedOutput(t *testing.T) {
 			}
 			if got, want := string(out), ""; got != want {
 				t.Errorf("terminal sequence = %q, want %q", got, want)
+			}
+			if tc.code != 0 && stderr.Len() == 0 {
+				t.Errorf("expected diagnostic message on stderr for exit code %d", tc.code)
 			}
 		})
 	}

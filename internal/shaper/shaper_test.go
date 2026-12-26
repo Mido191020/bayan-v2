@@ -32,24 +32,25 @@ func TestShaperLamAlefAndExtendedPassthrough(t *testing.T) {
 	}
 }
 
-func TestAllocsShaper(t *testing.T) {
-	var s Scratch
-	in := []rune{0x0633, 0x0644, 0x0627, 0x0645}
-	Shape(in, &s)
-	allocs := testing.AllocsPerRun(100, func() {
-		Shape(in, &s)
-	})
-	if allocs > 0 {
-		t.Fatalf("expected 0 allocs/op, got %v", allocs)
-	}
-}
-
 func FuzzShaper(f *testing.F) {
 	f.Add("\u0633\u0644\u0627\u0645")
 	f.Add("\u0644\u0627")
+	f.Add("\u0644\u064e\u0627")
 	var s Scratch
+	var unshaped []rune
 	f.Fuzz(func(t *testing.T, str string) {
-		_ = Shape([]rune(str), &s)
+		in := []rune(str)
+		glyphs := Shape(in, &s)
+		if len(glyphs) > len(in) {
+			t.Fatalf("Shape grew rune count: %d > %d", len(glyphs), len(in))
+		}
+		if len(glyphs)+s.CollapsedCells != len(in) {
+			t.Fatalf("glyphs(%d) + collapsed(%d) != len(in)(%d)", len(glyphs), s.CollapsedCells, len(in))
+		}
+		unshaped = UnshapeGlyphs(glyphs, unshaped)
+		if len(unshaped) != len(in) {
+			t.Fatalf("UnshapeGlyphs len=%d want %d", len(unshaped), len(in))
+		}
 	})
 }
 

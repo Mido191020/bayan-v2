@@ -48,6 +48,8 @@ assert.equal(api.bayan_render_line(src, 5, src, 5, 80, 0), 5);
 assert.equal(api.bayan_render_line(0, 0, 0, 0, 80, 0), 0);
 assert.equal(render("אב A", 1), "בא A");
 assert.equal(render("אב A", 2), "A בא");
+// Explicitly seed a truncated 1-byte UTF-8 sequence (decoupled from previous render state).
+view()[src] = 0xd7;
 assert.equal(api.bayan_render_line(src, 1, dst, 16, 80, 0), -1);
 assert.equal(api.bayan_render_line(src, 0, dst, 16, 80, 3), -1);
 console.log("Bayan WASI rendering and buffer checks passed");
