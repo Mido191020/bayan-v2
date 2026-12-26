@@ -161,6 +161,8 @@ jobs:
           GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" ./cmd/bayan-v2
           GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -trimpath -o bayan.wasm ./cmd/bayan-wasm
           node cmd/bayan-wasm/smoke.mjs bayan.wasm
+          BAYAN_WASM_PATH="$PWD/bayan.wasm" node --test packages/xterm-rtl-addon/test/addon.test.mjs
+          node packages/xterm-rtl-addon/test/bench.mjs "$PWD/bayan.wasm"
 
   scorecard:
     if: github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main')

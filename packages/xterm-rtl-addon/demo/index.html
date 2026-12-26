@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bayan v2 WASM — Zero-CDN RTL Terminal Addon Demo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1318;
+      --panel: #171d26;
+      --border: #2a3444;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3fb950;
+      --warn: #d29922;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 1.15rem; }
+    .meta { font-size: 0.85rem; color: var(--muted); }
+    .status {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card h2 { margin: 0; font-size: 0.95rem; color: var(--muted); }
+    textarea, pre {
+      width: 100%;
+      min-height: 240px;
+      margin: 0;
+      padding: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0a0d12;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92rem;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    button, label {
+      font-size: 0.85rem;
+    }
+    button {
+      background: #238636;
+      color: #fff;
+      border: 0;
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #21262d;
+      border: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Bayan v2 WASM — @bayan/xterm-rtl-addon (Zero-CDN Demo)</h1>
+      <div class="meta">Pure Go (CGO_ENABLED=0) wasip1/wasm · Unicode 18.0.0 UAX #9 · 8 Perso-Arabic scripts · Safe DOM rendering</div>
+    </div>
+    <div id="status" class="status">Loading local bayan.wasm...</div>
+  </header>
+
+  <div class="controls" style="margin-bottom: 14px;">
+    <button id="runBtn" type="button">Render Stream</button>
+    <button id="presetBtn" type="button" class="secondary">Load AI-CLI + Hostile Sample</button>
+    <label><input id="a11yChk" type="checkbox"> A11y logical mode</label>
+    <label><input id="stripAnsiChk" type="checkbox" checked> Strip SGR for plain preview</label>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Input Stream (Logical UTF-8 + ANSI + Hostile Sequences)</h2>
+      <textarea id="inputBox" spellcheck="false"></textarea>
+    </section>
+    <section class="card">
+      <h2>Bayan v2 WASM Output (Shaped, Reordered &amp; Sanitized)</h2>
+      <pre id="outputBox"></pre>
+    </section>
+  </div>
+
+  <script type="module">
+    import {
+      BayanFlags,
+      BayanXtermRtlAddon,
+      DEFAULT_SAFE_FLAGS,
+      createBayanWasmEngine,
+    } from "../index.mjs";
+
+    const SAMPLE = [
+      "[api-1] \u0627\u0644\u0646\u062a\u064a\u062c\u0629: \u0644\u0627 \u062a\u0648\u062c\u062f \u0623\u062e\u0637\u0627\u0621 2026-12-27",
+      "\u0641\u0627\u0631\u0633\u06cc: \u062a\u062d\u0644\u06cc\u0644 \u0645\u062a\u0646 \u0628\u0627 \u0645\u0648\u0641\u0642\u06cc\u062a \u0627\u0646\u062c\u0627\u0645 \u0634\u062f",
+      "\u0627\u0631\u062f\u0648: \u0645\u062a\u0646 \u06a9\u0627 \u062a\u062c\u0632\u06cc\u06c1 \u0645\u06a9\u0645\u0644 \u06c1\u0648 \u06af\u06cc\u0627",
+      "\x1b[32mOK\x1b[0m \u0645\u0631\u062d\u0628\u0627 Bayan /etc/bayan.conf",
+      "\x1b]52;c;?\x07\x1bPqLEAK\x07DROP\x1b\\Sanitized hostile OSC 52 + DCS line",
+    ].join("\n") + "\n";
+
+    const statusEl = document.getElementById("status");
+    const inputEl = document.getElementById("inputBox");
+    const outputEl = document.getElementById("outputBox");
+    const a11yEl = document.getElementById("a11yChk");
+    const stripAnsiEl = document.getElementById("stripAnsiChk");
+    inputEl.value = SAMPLE;
+
+    let engine = null;
+
+    async function loadLocalWasm() {
+      const candidates = ["./bayan.wasm", "../bayan.wasm", "../../../bayan.wasm"];
+      for (const url of candidates) {
+        try {
+          const res = await fetch(url);
+          if (res.ok) {
+            return await res.arrayBuffer();
+          }
+        } catch {
+          // Try next local candidate path.
+        }
+      }
+      throw new Error("bayan.wasm not found locally (build with GOOS=wasip1 GOARCH=wasm go build -buildmode=c-shared -o bayan.wasm ./cmd/bayan-wasm)");
+    }
+
+    function stripVisibleAnsi(text) {
+      return text.replace(/\x1b\[[0-9:;?]*[ -/]*[@-~]/g, "");
+    }
+
+    function renderNow() {
+      if (!engine) return;
+      const flags = a11yEl.checked
+        ? (DEFAULT_SAFE_FLAGS | BayanFlags.A11Y)
+        : DEFAULT_SAFE_FLAGS;
+      const addon = new BayanXtermRtlAddon(engine, { cols: 80, flags });
+      const t0 = performance.now();
+      const rendered = addon.transformChunk(inputEl.value) + addon.flush();
+      const dt = (performance.now() - t0).toFixed(2);
+      outputEl.textContent = stripAnsiEl.checked ? stripVisibleAnsi(rendered) : rendered;
+      statusEl.textContent = `ABI v${engine.version} · rendered in ${dt} ms (zero CDN)`;
+    }
+
+    document.getElementById("runBtn").addEventListener("click", renderNow);
+    document.getElementById("presetBtn").addEventListener("click", () => {
+      inputEl.value = SAMPLE;
+      renderNow();
+    });
+    a11yEl.addEventListener("change", renderNow);
+    stripAnsiEl.addEventListener("change", renderNow);
+
+    try {
+      const bytes = await loadLocalWasm();
+      engine = await createBayanWasmEngine(bytes);
+      renderNow();
+    } catch (err) {
+      statusEl.textContent = `Load error: ${err.message}`;
+    }
+  </script>
+</body>
+</html>

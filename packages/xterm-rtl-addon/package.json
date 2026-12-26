@@ -1,0 +1,30 @@
+{
+  "name": "@bayan/xterm-rtl-addon",
+  "version": "0.1.0",
+  "description": "Zero-dependency xterm.js & browser/Node WebAssembly RTL/BiDi addon powered by Bayan v2 (Unicode 18.0.0 UAX #9 + 8-script Perso-Arabic shaper).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  },
+  "scripts": {
+    "test": "node --test ./test/addon.test.mjs"
+  },
+  "keywords": [
+    "xterm",
+    "xterm.js",
+    "arabic",
+    "persian",
+    "urdu",
+    "rtl",
+    "bidi",
+    "uax9",
+    "wasm",
+    "bayan"
+  ]
+}
