@@ -57,6 +57,16 @@ Common flags:
 - `--a11y` — force logical-order passthrough for screen readers (auto-detected on Windows for `Narrator.exe` and `nvda.exe`)
 - `--version` — print version and build metadata
 
+### BiDi & Display Override Contract
+
+| Control | Precedence / Scope | Behavior |
+| --- | --- | --- |
+| `BAYAN_ACTIVE=1`, `TERM=dumb` | Process-level bypass | Bypasses PTY wrapping via direct `exec` passthrough (prevents double-shaping in nested shells or dumb terminals). |
+| `--dir auto\|ltr\|rtl` > `BAYAN_DIR` | Paragraph direction | CLI `--dir` overrides `BAYAN_DIR`; defaults to `auto` (UAX #9 `P2`/`P3`). |
+| `--a11y`, `BAYAN_A11Y=1`, OS screen reader | Accessibility mode | Emits logical UTF-8 order with zero Arabic Presentation Forms (`U+FB50–U+FDFF`, `U+FE70–U+FEFF`). |
+| VT `CSI 8 l` / `CSI 8 h` | Explicit BiDi mode | Terminal-negotiated explicit BiDi bypass (no `BAYAN_EXPLICIT_BIDI` env var); skips shaping/reordering while active. |
+| `NO_COLOR`, `CLICOLOR_FORCE` | Color policy | Detected by `internal/a11y` and propagated to child environments; `NO_COLOR` suppresses SGR color emission when set. |
+
 ### Windows Font Requirement
 
 Stock **`Cascadia Mono`** omits Arabic Presentation Forms-B (`U+FE70–U+FEFF`), which causes shaped Arabic characters to render as missing-glyph boxes (`□`) unless an Arabic fallback font is configured. In Windows Terminal, pair your primary monospace font with an Arabic-capable fallback such as **`Courier New`** or **`Noto Sans Mono`** (for example, `"face": "Cascadia Mono, Courier New"` or `"face": "Noto Sans Mono"`).
