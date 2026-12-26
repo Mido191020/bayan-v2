@@ -125,3 +125,38 @@ func TestRenderANSIControlSanitization(t *testing.T) {
 		t.Fatalf("expected sanitized content %q, got %q", "ACB", clean)
 	}
 }
+
+func TestRenderANSINoColor(t *testing.T) {
+	g := grid.New(40, 2)
+	st := unique.Make(grid.Style{FG: (1 << 24) | 1})
+	lk := unique.Make(grid.Hyperlink{})
+	for _, r := range "hello" {
+		g.PutRune(r, 1, st, lk)
+	}
+	rnd := &Renderer{NoColor: true}
+	out := string(rnd.RenderANSI(g, nil))
+	if !strings.Contains(out, "hello") {
+		t.Fatalf("expected text in output, got %q", out)
+	}
+	if strings.Contains(out, "\x1b[0;31m") || strings.Contains(out, "\x1b[0m") {
+		t.Fatalf("NoColor=true emitted SGR sequences: %q", out)
+	}
+}
+
+func BenchmarkRenderANSIWrappedLink(b *testing.B) {
+	g := grid.New(80, 24)
+	st := unique.Make(grid.Style{})
+	lk := unique.Make(grid.Hyperlink{URI: "https://example.com/wrapped", Span: 1})
+	for x := 0; x < 100; x++ {
+		g.PutRune('a', 1, st, lk)
+	}
+	rnd := &Renderer{}
+	dst := make([]byte, 0, 4096)
+	rnd.RenderANSI(g, dst)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		g.MarkDirty(0)
+		dst = rnd.RenderANSI(g, dst)
+	}
+}

@@ -109,41 +109,27 @@ func LookupJoin(r rune) JoinType {
 	if r >= 0x0600 && r <= 0x06FF {
 		return JoinType((arabicFastTable[r-0x0600] >> 5) & 0x07)
 	}
-	// Arabic Supplement (0750..077F)
-	if r >= 0x0750 && r <= 0x077F {
-		switch r {
-		case 0x0759, 0x075A, 0x075B, 0x076B, 0x076C, 0x0771, 0x0773, 0x0774, 0x0778, 0x0779:
-			return JoinR
-		default:
-			return JoinD
+	u := uint32(r)
+	lo, hi := 0, len(joinExtra)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if joinExtra[mid].r < u {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
 	}
-	// Arabic Extended-B (0870..089F) & Arabic Extended-A (08A0..08FF)
-	if r >= 0x0870 && r <= 0x08FF {
-		return extendedArabicJoin(r)
+	if lo < len(joinExtra) && joinExtra[lo].r == u {
+		return joinExtra[lo].jtype
 	}
-	// Combining marks are Transparent
-	if (r >= 0x0300 && r <= 0x036F) || (r >= 0xFE00 && r <= 0xFE0F) || r == 0x200D {
-		if r == 0x200D {
-			return JoinC // ZWJ is Join_Causing
-		}
+	if r == 0x200D {
+		return JoinC // ZWJ is Join_Causing
+	}
+	// Combining marks outside Arabic block are Transparent
+	if (r >= 0x0300 && r <= 0x036F) || (r >= 0xFE00 && r <= 0xFE0F) {
 		return JoinT
 	}
 	return JoinU
-}
-
-func extendedArabicJoin(r rune) JoinType {
-	switch {
-	case (r >= 0x08D3 && r <= 0x08E1) || (r >= 0x08E3 && r <= 0x08FF) || (r >= 0x0898 && r <= 0x089F):
-		return JoinT
-	case r == 0x08AA || r == 0x08AB || r == 0x08AC || r == 0x08AE || r == 0x08B1 || r == 0x08B2 ||
-		r == 0x08B9 || r == 0x088E:
-		return JoinR
-	case (r >= 0x08A0 && r <= 0x08C8) || (r >= 0x0889 && r <= 0x088D):
-		return JoinD
-	default:
-		return JoinU
-	}
 }
 
 // LookupWidth returns the terminal display width (0, 1, or 2) for r.
@@ -165,6 +151,10 @@ func LookupWidth(r rune) int {
 	// U+06E5, U+06E6 (Arabic Small Waw/Yeh, Lm) = width 1
 	if r == 0x06E5 || r == 0x06E6 {
 		return 1
+	}
+	// Emoji skin-tone modifiers (Fitzpatrick U+1F3FB..U+1F3FF) combine with base emoji without adding cells.
+	if r >= 0x1F3FB && r <= 0x1F3FF {
+		return 0
 	}
 	if bc := LookupBidi(r); bc == BidiNSM || bc == BidiBN || isZeroWidth(r) {
 		return 0

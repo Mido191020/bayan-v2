@@ -84,3 +84,71 @@ func TestMarkLifecycle(t *testing.T) {
 	g.PutRune('B', 1, st, lk)
 	check(0, " B")
 }
+
+func assertNoOrphanWideCells(t *testing.T, g *Grid) {
+	t.Helper()
+	for y := 0; y < g.Rows; y++ {
+		row := g.Cells[y*g.Cols : (y+1)*g.Cols]
+		for x := 0; x < g.Cols; x++ {
+			if row[x].Width == 2 {
+				if x+1 >= g.Cols || row[x+1].Rune != 0 || row[x+1].Width != 0 {
+					t.Fatalf("row %d col %d: orphaned wide lead cell %+v (next=%+v)", y, x, row[x], func() Cell {
+						if x+1 < g.Cols {
+							return row[x+1]
+						}
+						return Cell{}
+					}())
+				}
+			}
+		}
+	}
+}
+
+func TestWideCharOrphanPrevention(t *testing.T) {
+	st, lk := unique.Make(Style{}), unique.Make(Hyperlink{})
+
+	// 1. Last-column wrap: writing width-2 glyph at Cols-1 must wrap to next line.
+	g := New(4, 2)
+	for _, r := range []rune{'A', 'B', 'C'} {
+		g.PutRune(r, 1, st, lk)
+	}
+	g.PutRune('界', 2, st, lk)
+	assertNoOrphanWideCells(t, g)
+	if g.Cells[3].Width == 2 {
+		t.Fatalf("wide glyph left orphaned at last column: %+v", g.Cells[3])
+	}
+	if g.Cells[4].Rune != '界' || g.Cells[4].Width != 2 {
+		t.Fatalf("expected wide glyph wrapped to (0,1), got %+v", g.Cells[4])
+	}
+
+	// 2. Resize shrink across a wide glyph must clear the split lead cell.
+	g2 := New(4, 2)
+	g2.PutRune('A', 1, st, lk)
+	g2.PutRune('界', 2, st, lk) // occupies cols 1..2
+	g2.Resize(2, 2)
+	assertNoOrphanWideCells(t, g2)
+	if g2.Cells[1].Rune != 0 || g2.Cells[1].Width != 0 {
+		t.Fatalf("Resize left orphaned wide lead cell at col 1: %+v", g2.Cells[1])
+	}
+
+	// 3. EraseInLine(0) starting on wide spacer half must clear lead cell.
+	g3 := New(4, 1)
+	g3.PutRune('界', 2, st, lk) // cols 0..1
+	g3.CursorX = 1
+	g3.EraseInLine(0)
+	assertNoOrphanWideCells(t, g3)
+	if g3.Cells[0].Rune != 0 || g3.Cells[0].Width != 0 {
+		t.Fatalf("EL(0) on spacer left orphaned wide lead cell: %+v", g3.Cells[0])
+	}
+
+	// 4. EraseInLine(1) ending on wide lead half must clear spacer cell.
+	g4 := New(4, 1)
+	g4.PutRune('A', 1, st, lk)
+	g4.PutRune('界', 2, st, lk) // cols 1..2
+	g4.CursorX = 1
+	g4.EraseInLine(1)
+	assertNoOrphanWideCells(t, g4)
+	if g4.Cells[2].Style != (unique.Handle[Style]{}) || g4.Cells[2].Link != (unique.Handle[Hyperlink]{}) {
+		t.Fatalf("EL(1) on lead left stale spacer cell: %+v", g4.Cells[2])
+	}
+}
