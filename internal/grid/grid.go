@@ -47,6 +47,7 @@ type Grid struct {
 	scrollLinkBytes []int
 	AltCells        []Cell
 	DirtyRows       []uint64
+	eraseStyle      unique.Handle[Style]
 	Cols            int
 	Rows            int
 	CursorX         int
@@ -198,7 +199,7 @@ func (g *Grid) attachMark(r rune) {
 		x--
 	}
 	if x == leadingControls {
-		if !unicode.Is(unicode.Bidi_Control, r) {
+		if !unicode.Is(unicode.Bidi_Control, r) && r != '\uFEFF' {
 			return
 		}
 	} else if row[x].Rune == 0 {
@@ -484,8 +485,105 @@ func (g *Grid) Resize(cols, rows int) {
 	g.PendingWrap = false
 }
 
+// SetEraseBG updates the cached BCE background-only style used by EL/ED/ECH.
+func (g *Grid) SetEraseBG(bg uint32) {
+	if bg == 0 {
+		g.eraseStyle = unique.Handle[Style]{}
+		return
+	}
+	g.eraseStyle = unique.Make(Style{BG: bg})
+}
+
+func (g *Grid) blankCell() Cell {
+	var zero unique.Handle[Style]
+	if g.eraseStyle == zero {
+		return Cell{}
+	}
+	return Cell{Style: g.eraseStyle}
+}
+
+// EraseChars implements CSI n X (ECH): erases n cells starting at CursorX
+// with the active BCE background without moving the cursor.
+func (g *Grid) EraseChars(n int) {
+	if n <= 0 || g.CursorY < 0 || g.CursorY >= g.Rows || g.CursorX < 0 || g.CursorX >= g.Cols {
+		return
+	}
+	row := g.Cells[g.CursorY*g.Cols : (g.CursorY+1)*g.Cols]
+	end := min(g.Cols, g.CursorX+n)
+	blank := g.blankCell()
+	if g.CursorX > 0 && row[g.CursorX].Rune == 0 && row[g.CursorX].Width == 0 && row[g.CursorX-1].Width == 2 {
+		delete(g.marks[g.CursorY], g.CursorX-1)
+		row[g.CursorX-1] = blank
+	}
+	if end < g.Cols && row[end-1].Width == 2 {
+		delete(g.marks[g.CursorY], end)
+		row[end] = blank
+	}
+	for x := g.CursorX; x < end; x++ {
+		delete(g.marks[g.CursorY], x)
+		row[x] = blank
+	}
+	g.MarkDirty(g.CursorY)
+}
+
+// InsertRune writes a rune in IRM (insert mode), shifting existing cells on
+// the active row right by w columns up to RightMargin before placing the rune.
+func (g *Grid) InsertRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handle[Hyperlink]) {
+	if w == 0 {
+		g.attachMark(r)
+		return
+	}
+	if g.PendingWrap {
+		g.softWrap()
+	}
+	g.CursorX = min(g.CursorX, g.Cols-1)
+	g.CursorY = min(g.CursorY, g.Rows-1)
+	if right := min(g.RightMargin, g.Cols-1); g.CursorX <= right {
+		g.shiftRowRight(int(w), right)
+	}
+	g.PutRune(r, w, st, lk)
+}
+
+func (g *Grid) shiftRowRight(shift, right int) {
+	row := g.Cells[g.CursorY*g.Cols : (g.CursorY+1)*g.Cols]
+	marks := g.marks[g.CursorY]
+	if g.CursorX > 0 && row[g.CursorX].Rune == 0 && row[g.CursorX].Width == 0 && row[g.CursorX-1].Width == 2 {
+		delete(marks, g.CursorX-1)
+		row[g.CursorX-1] = Cell{}
+	}
+	for x := right; x >= g.CursorX; x-- {
+		dst := x + shift
+		if dst <= right {
+			row[dst] = row[x]
+			moveMark(marks, x, dst)
+		} else {
+			delete(marks, x)
+		}
+	}
+	if row[right].Width == 2 {
+		row[right] = Cell{}
+		delete(marks, right)
+	}
+	for x := g.CursorX; x < min(g.CursorX+shift, right+1); x++ {
+		row[x] = Cell{}
+		delete(marks, x)
+	}
+}
+
+func moveMark(marks rowMarks, src, dst int) {
+	if marks == nil {
+		return
+	}
+	if m, ok := marks[src]; ok {
+		marks[dst] = m
+	} else {
+		delete(marks, dst)
+	}
+}
+
 // EraseInDisplay implements CSI J (ED).
 func (g *Grid) EraseInDisplay(mode int) {
+	blank := g.blankCell()
 	switch mode {
 	case 0:
 		g.EraseInLine(0)
@@ -494,7 +592,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 			g.marks[r] = nil
 			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
 			for i := range row {
-				row[i] = Cell{}
+				row[i] = blank
 			}
 			g.MarkDirty(r)
 		}
@@ -504,7 +602,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 			g.marks[r] = nil
 			row := g.Cells[r*g.Cols : (r+1)*g.Cols]
 			for i := range row {
-				row[i] = Cell{}
+				row[i] = blank
 			}
 			g.MarkDirty(r)
 		}
@@ -513,7 +611,7 @@ func (g *Grid) EraseInDisplay(mode int) {
 		clear(g.wraps)
 		clear(g.marks)
 		for i := range g.Cells {
-			g.Cells[i] = Cell{}
+			g.Cells[i] = blank
 		}
 		for r := 0; r < g.Rows; r++ {
 			g.MarkDirty(r)
@@ -534,6 +632,7 @@ func (g *Grid) EraseInLine(mode int) {
 		return
 	}
 	row := g.Cells[g.CursorY*g.Cols : (g.CursorY+1)*g.Cols]
+	blank := g.blankCell()
 	if mode == 1 || mode == 2 || (mode == 0 && g.CursorX == 0) {
 		g.breakWrap(g.CursorY)
 		delete(g.marks[g.CursorY], leadingControls)
@@ -549,7 +648,7 @@ func (g *Grid) EraseInLine(mode int) {
 		}
 		for x := g.CursorX; x < g.Cols; x++ {
 			delete(g.marks[g.CursorY], x)
-			row[x] = Cell{}
+			row[x] = blank
 		}
 	case 1:
 		if g.CursorX >= 0 && g.CursorX+1 < g.Cols && row[g.CursorX].Width == 2 {
@@ -558,12 +657,12 @@ func (g *Grid) EraseInLine(mode int) {
 		}
 		for x := 0; x <= g.CursorX && x < g.Cols; x++ {
 			delete(g.marks[g.CursorY], x)
-			row[x] = Cell{}
+			row[x] = blank
 		}
 	case 2:
 		for x := range row {
 			delete(g.marks[g.CursorY], x)
-			row[x] = Cell{}
+			row[x] = blank
 		}
 	}
 	g.MarkDirty(g.CursorY)
@@ -572,6 +671,7 @@ func (g *Grid) EraseInLine(mode int) {
 // Reset resets the grid to its initial empty state (RIS).
 func (g *Grid) Reset() {
 	g.CloseLink = true
+	g.eraseStyle = unique.Handle[Style]{}
 	clear(g.wraps)
 	clear(g.marks)
 	g.AltActive = false

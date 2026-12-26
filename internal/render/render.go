@@ -160,8 +160,15 @@ func (r *Renderer) appendPlainRow(dst []byte, dir bidi.ParagraphDir) []byte {
 }
 
 func (r *Renderer) appendSegment(dst []byte, seg string, hasTable bool, dir bidi.ParagraphDir, budget *bidi.IsolateBudget) []byte {
-	r.unshapeBuf = shaper.UnshapePresentationForms([]rune(isolate.PreIsolateLimit(seg, budget.Remaining())), r.unshapeBuf)
-	vis, _ := r.shapeVisual(dir, budget)
+	if g := bidi.GutterLength([]rune(seg)); g > 0 {
+		runes := []rune(seg)
+		prefix := string(runes[:g])
+		rest := isolate.PreIsolateLimit(string(runes[g:]), budget.Remaining())
+		r.unshapeBuf = shaper.UnshapePresentationForms([]rune(prefix+rest), r.unshapeBuf)
+	} else {
+		r.unshapeBuf = shaper.UnshapePresentationForms([]rune(isolate.PreIsolateLimit(seg, budget.Remaining())), r.unshapeBuf)
+	}
+	vis, _ := r.shapeVisualGutter(dir, budget)
 	for _, ch := range vis {
 		if !isDirectionControl(ch) {
 			dst = utf8.AppendRune(dst, ch)
@@ -175,8 +182,18 @@ func (r *Renderer) appendSegment(dst []byte, seg string, hasTable bool, dir bidi
 	return dst
 }
 
+func (r *Renderer) shapeVisualGutter(dir bidi.ParagraphDir, budget *bidi.IsolateBudget) ([]rune, []shaper.ShapedGlyph) {
+	glyphs := shaper.Shape(r.unshapeBuf, &r.shapeScr)
+	r.visBuf = r.visBuf[:0]
+	for _, gl := range glyphs {
+		r.visBuf = append(r.visBuf, gl.Rune)
+	}
+	vis, _ := budget.ReorderWithGutter(r.visBuf, dir, &r.bidiScr)
+	return vis, glyphs
+}
+
 func isDirectionControl(ch rune) bool {
-	return (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069)
+	return (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069) || ch == 0x200E || ch == 0x200F || ch == 0x061C
 }
 
 func (r *Renderer) shapeVisual(dir bidi.ParagraphDir, budget *bidi.IsolateBudget) ([]rune, []shaper.ShapedGlyph) {
@@ -378,7 +395,7 @@ func (state *ansiState) fragmentID(span uint64) string {
 }
 
 func (state *ansiState) appendRune(dst []byte, row []grid.Cell, cols []int, src int, ch rune) []byte {
-	if src >= 0 && src < len(cols) {
+	if src >= 0 && src < len(cols) && cols[src] >= 0 && cols[src] < len(row) {
 		cell := row[cols[src]]
 		if !state.noColor && cell.Style != state.style {
 			dst = appendSGR(dst, valueOrZero(cell.Style))
@@ -425,7 +442,8 @@ func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState
 		}
 	}
 	var budget bidi.IsolateBudget
-	vis, glyphs := r.shapeVisual(dir, &budget)
+	r.applyVisualIsolates(&budget)
+	vis, glyphs := r.shapeVisualGutter(dir, &budget)
 	order := r.bidiScr.VisualOrder()
 	state.countFragments(row, r.columns, vis, glyphs, order)
 	for vIdx, ch := range vis {
@@ -437,6 +455,52 @@ func (r *Renderer) appendVisualRow(dst []byte, row []grid.Cell, state *ansiState
 	clear(state.fragments)
 	r.linkFragments = state.fragments
 	return dst
+}
+
+// applyVisualIsolates wraps inline LTR technical tokens (ISO dates, paths, URLs,
+// flags) in LRI...PDI on the visual ANSI path while keeping r.columns aligned.
+func (r *Renderer) applyVisualIsolates(budget *bidi.IsolateBudget) {
+	if len(r.unshapeBuf) == 0 {
+		return
+	}
+	g := bidi.GutterLength(r.unshapeBuf)
+	if !hasTokenHint(r.unshapeBuf[g:]) {
+		return
+	}
+	tail := string(r.unshapeBuf[g:])
+	iso := isolate.PreIsolateLimit(tail, budget.Remaining())
+	if iso == tail {
+		return
+	}
+	isoRunes := []rune(iso)
+	newBuf := make([]rune, 0, g+len(isoRunes))
+	newCols := make([]int, 0, g+len(isoRunes))
+	newBuf = append(newBuf, r.unshapeBuf[:g]...)
+	newCols = append(newCols, r.columns[:g]...)
+	src := g
+	for _, ch := range isoRunes {
+		newBuf = append(newBuf, ch)
+		if src < len(r.unshapeBuf) && r.unshapeBuf[src] == ch {
+			newCols = append(newCols, r.columns[src])
+			src++
+		} else {
+			newCols = append(newCols, -1)
+		}
+	}
+	r.unshapeBuf = newBuf
+	r.columns = newCols
+}
+
+// hasTokenHint performs a zero-allocation scan for characters that can start
+// or compose an isolatable token (backtick, path, URL, CLI flag, ISO date).
+func hasTokenHint(runes []rune) bool {
+	for _, ch := range runes {
+		switch ch {
+		case '`', '/', '\\', ':', '-':
+			return true
+		}
+	}
+	return false
 }
 
 func (state *ansiState) endRow(dst []byte) []byte {
@@ -463,6 +527,9 @@ func visualSource(i int, glyphs []shaper.ShapedGlyph, order []int) int {
 func (state *ansiState) countFragments(row []grid.Cell, cols []int, vis []rune, glyphs []shaper.ShapedGlyph, order []int) {
 	var last uint64
 	for _, col := range cols {
+		if col < 0 || col >= len(row) {
+			continue
+		}
 		span := valueOrZero(row[col].Link).Span
 		if span != 0 && span != last {
 			if state.fragments == nil {
@@ -481,7 +548,7 @@ func (state *ansiState) countFragments(row []grid.Cell, cols []int, vis []rune, 
 			continue
 		}
 		src := visualSource(i, glyphs, order)
-		if src < 0 || src >= len(cols) {
+		if src < 0 || src >= len(cols) || cols[src] < 0 || cols[src] >= len(row) {
 			continue
 		}
 		span := valueOrZero(row[cols[src]].Link).Span

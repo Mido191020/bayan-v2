@@ -14,12 +14,17 @@ const (
 	ptOSCEsc
 	ptOSCDiscard
 	ptOSCDiscardEsc
+	ptStr
+	ptStrEsc
+	ptStrDiscard
+	ptStrDiscardEsc
 	ptAfterNestedQuery
 )
 
 const (
 	maxCSIBuf = 256
 	maxOSCBuf = 4096
+	maxStrBuf = 65536
 )
 
 // PassthroughSanitizer is a stateful, chunk-boundary-safe filter for raw
@@ -103,6 +108,14 @@ func (s *PassthroughSanitizer) feedByte(b byte) {
 		s.feedOSCDiscard(b)
 	case ptOSCDiscardEsc:
 		s.feedOSCDiscardEsc(b)
+	case ptStr:
+		s.feedStr(b)
+	case ptStrEsc:
+		s.feedStrEsc(b)
+	case ptStrDiscard:
+		s.feedStrDiscard(b)
+	case ptStrDiscardEsc:
+		s.feedStrDiscardEsc(b)
 	}
 }
 
@@ -125,6 +138,10 @@ func (s *PassthroughSanitizer) feedGround(b byte) {
 		s.buf = append(s.buf[:0], b)
 		s.oscUTF8Need = 0
 		s.state = ptOSC
+	case 0x90, 0x98, 0x9E, 0x9F: // 8-bit C1 DCS / SOS / PM / APC (outside UTF-8)
+		s.buf = append(s.buf[:0], b)
+		s.oscUTF8Need = 0
+		s.state = ptStr
 	default:
 		s.out = append(s.out, b)
 	}
@@ -139,6 +156,10 @@ func (s *PassthroughSanitizer) feedEsc(b byte) {
 		s.buf = append(s.buf, b)
 		s.oscUTF8Need = 0
 		s.state = ptOSC
+	case b == 'P' || b == '_' || b == '^' || b == 'X': // DCS / APC / PM / SOS
+		s.buf = append(s.buf, b)
+		s.oscUTF8Need = 0
+		s.state = ptStr
 	case b == 0x1B:
 		// Discard previous dangling ESC and restart ESC parsing.
 		s.buf = append(s.buf[:0], b)
@@ -324,6 +345,177 @@ func (s *PassthroughSanitizer) feedOSCDiscardEsc(b byte) {
 		advanceUTF8(&s.discardUTF8Need, b)
 		s.state = ptOSCDiscard
 	}
+}
+
+func (s *PassthroughSanitizer) enterStrDiscard(utf8Need uint8) {
+	s.buf = s.buf[:0]
+	s.oscUTF8Need = 0
+	s.discardUTF8Need = utf8Need
+	s.state = ptStrDiscard
+}
+
+func (s *PassthroughSanitizer) feedStr(b byte) {
+	if advanceUTF8(&s.oscUTF8Need, b) {
+		if len(s.buf) >= maxStrBuf {
+			s.enterStrDiscard(s.oscUTF8Need)
+			return
+		}
+		s.buf = append(s.buf, b)
+		return
+	}
+	switch b {
+	case 0x9C: // 8-bit C1 ST (outside active UTF-8 sequence)
+		if len(s.buf)+1 > maxStrBuf {
+			s.Reset()
+			return
+		}
+		s.buf = append(s.buf, b)
+		s.emitStr()
+		s.Reset()
+	case 0x1B:
+		s.oscUTF8Need = 0
+		s.state = ptStrEsc
+	case 0x18, 0x1A: // CAN / SUB: abort
+		s.Reset()
+	default:
+		// Per ECMA-48, BEL (0x07) does NOT terminate DCS/APC/PM/SOS.
+		if len(s.buf) >= maxStrBuf {
+			s.enterStrDiscard(s.oscUTF8Need)
+			return
+		}
+		s.buf = append(s.buf, b)
+	}
+}
+
+func (s *PassthroughSanitizer) feedStrEsc(b byte) {
+	switch b {
+	case '\\': // 7-bit ST
+		if len(s.buf)+2 > maxStrBuf {
+			s.Reset()
+			return
+		}
+		s.buf = append(s.buf, 0x1B, '\\')
+		s.emitStr()
+		s.Reset()
+	case 0x1B:
+		// DCS tmux; escapes inner ESC bytes by doubling them (\x1b\x1b).
+		if isTmuxDCS(s.buf) {
+			if len(s.buf)+2 > maxStrBuf {
+				s.enterStrDiscard(0)
+				return
+			}
+			s.buf = append(s.buf, 0x1B, 0x1B)
+			s.state = ptStr
+			return
+		}
+		s.buf = append(s.buf[:0], b)
+		s.oscUTF8Need = 0
+		s.state = ptEsc
+	case '[':
+		// Abort incomplete string cleanly so alt-screen exit CSI is never swallowed.
+		s.buf = append(s.buf[:0], 0x1B, '[')
+		s.oscUTF8Need = 0
+		s.state = ptCSI
+	case ']':
+		s.buf = append(s.buf[:0], 0x1B, ']')
+		s.oscUTF8Need = 0
+		s.state = ptOSC
+	case 0x18, 0x1A: // CAN / SUB: abort
+		s.Reset()
+	default:
+		if len(s.buf)+2 > maxStrBuf {
+			s.enterStrDiscard(0)
+			return
+		}
+		s.buf = append(s.buf, 0x1B, b)
+		s.oscUTF8Need = 0
+		advanceUTF8(&s.oscUTF8Need, b)
+		s.state = ptStr
+	}
+}
+
+func (s *PassthroughSanitizer) feedStrDiscard(b byte) {
+	if advanceUTF8(&s.discardUTF8Need, b) {
+		return
+	}
+	switch b {
+	case 0x18, 0x1A, 0x9C:
+		s.Reset()
+	case 0x1B:
+		s.discardUTF8Need = 0
+		s.state = ptStrDiscardEsc
+	}
+}
+
+func (s *PassthroughSanitizer) feedStrDiscardEsc(b byte) {
+	switch b {
+	case '\\', 0x18, 0x1A:
+		s.Reset()
+	case '[':
+		s.buf = append(s.buf[:0], 0x1B, '[')
+		s.discardUTF8Need = 0
+		s.state = ptCSI
+	case ']':
+		s.buf = append(s.buf[:0], 0x1B, ']')
+		s.discardUTF8Need = 0
+		s.oscUTF8Need = 0
+		s.state = ptOSC
+	case 0x1B:
+		s.discardUTF8Need = 0
+	default:
+		s.discardUTF8Need = 0
+		advanceUTF8(&s.discardUTF8Need, b)
+		s.state = ptStrDiscard
+	}
+}
+
+func (s *PassthroughSanitizer) emitStr() {
+	if isSafeStr(s.buf) {
+		s.out = append(s.out, s.buf...)
+	}
+}
+
+func isTmuxDCS(seq []byte) bool {
+	return bytes.HasPrefix(seq, []byte("\x1bPtmux;")) || bytes.HasPrefix(seq, []byte("\x90tmux;"))
+}
+
+// isSafeStr validates DCS/APC/PM/SOS payloads before forwarding. For DCS tmux;
+// and GNU screen (\x1bP\x1b) passthrough wrappers, it unwraps and rejects any
+// payload that would smuggle OSC 52 queries, CSI 21 t, ENQ, or nested passthrough.
+func isSafeStr(seq []byte) bool {
+	if bytes.HasPrefix(seq, []byte("\x1bP\x1b")) {
+		return false
+	}
+	if !isTmuxDCS(seq) {
+		return true
+	}
+	prefixLen := 7 // "\x1bPtmux;"
+	if seq[0] == 0x90 {
+		prefixLen = 6 // "\x90tmux;"
+	}
+	body := seq[prefixLen:]
+	switch {
+	case len(body) >= 2 && body[len(body)-2] == 0x1B && body[len(body)-1] == '\\':
+		body = body[:len(body)-2]
+	case len(body) >= 1 && body[len(body)-1] == 0x9C:
+		body = body[:len(body)-1]
+	default:
+		return false
+	}
+	unwrapped := make([]byte, 0, len(body))
+	for i := 0; i < len(body); i++ {
+		if body[i] == 0x1B && i+1 < len(body) && body[i+1] == 0x1B {
+			unwrapped = append(unwrapped, 0x1B)
+			i++
+			continue
+		}
+		unwrapped = append(unwrapped, body[i])
+	}
+	if isTmuxDCS(unwrapped) {
+		return false
+	}
+	var inner PassthroughSanitizer
+	return bytes.Equal(inner.Sanitize(unwrapped), unwrapped)
 }
 
 func isCSI21t(seq []byte) bool {
