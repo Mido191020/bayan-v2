@@ -51,6 +51,7 @@ type Parser struct {
 	MarginLeft   int
 	MarginRight  int
 	lastRune     rune
+	subMask      uint16 // Bit i set when params[i] was introduced by ':' sub-param separator.
 	state        uint8
 	utf8Buf      [4]byte
 	utf8Len      uint8
@@ -62,7 +63,10 @@ type Parser struct {
 	declrmm      bool
 	SyncMode     bool // DEC 2026 synchronized output
 	ExplicitBidi bool // ECMA-48 SM/RM 8: true = CSI 8 l (Explicit Mode), false = CSI 8 h (Implicit Mode)
-	G0Box        bool // G0 DEC Special Graphics
+	G0Box             bool // G0 DEC Special Graphics
+	CursorHidden      bool // DECTCEM (?25l/?25h): true when child hid cursor
+	savedCursorHidden bool // Primary-screen CursorHidden saved while AltActive
+	IRM               bool // ECMA-48 IRM (CSI 4 h insert / CSI 4 l replace)
 }
 
 // NewParser creates a Parser attached to g.
@@ -276,6 +280,7 @@ func (p *Parser) feedEscape(b byte) {
 		p.state = stateCSIEntry
 		p.paramCount = 0
 		p.curParam = 0
+		p.subMask = 0
 		p.hasParam = false
 		p.privateMode = false
 		p.interm = 0
@@ -322,6 +327,8 @@ func (p *Parser) feedEscape(b byte) {
 		p.G0Box = false
 		p.SyncMode = false
 		p.ExplicitBidi = false
+		p.CursorHidden = false
+		p.IRM = false
 		p.SCPDir = ""
 		p.declrmm = false
 		p.ScrollTop = 0
@@ -353,6 +360,17 @@ func (p *Parser) feedCSI(b byte) {
 		}
 		p.curParam = 0
 		p.hasParam = false
+	case b == ':':
+		p.state = stateCSIParam
+		if p.paramCount < MaxCSIParams {
+			p.params[p.paramCount] = p.curParam
+			p.paramCount++
+		}
+		if p.paramCount < MaxCSIParams {
+			p.subMask |= 1 << uint(p.paramCount)
+		}
+		p.curParam = 0
+		p.hasParam = false
 	case b == '?':
 		p.state = stateCSIParam
 		p.privateMode = true
@@ -376,7 +394,7 @@ func (p *Parser) feedString(b byte) {
 		}
 		return
 	}
-	if b == 0x07 || b == 0x9C { // BEL or 8-bit C1 ST (outside active UTF-8 sequence)
+	if b == 0x9C || (b == 0x07 && p.state == stateOSCString) { // 8-bit C1 ST (all strings) or BEL (OSC only)
 		if p.state == stateOSCString {
 			p.dispatchOSC()
 		}
@@ -455,6 +473,10 @@ func (p *Parser) handleRune(r rune) {
 		return
 	}
 	w := uint8(cells)
+	if p.IRM {
+		p.Grid.InsertRune(r, w, p.curStyle, p.curLink)
+		return
+	}
 	p.Grid.PutRune(r, w, p.curStyle, p.curLink)
 }
 
@@ -483,19 +505,32 @@ func (p *Parser) altSequence() []byte {
 func (p *Parser) setModes(enabled bool) {
 	for _, mode := range p.params[:p.paramCount] {
 		if !p.privateMode {
-			if p.interm == 0 && mode == 8 {
-				p.ExplicitBidi = !enabled
+			if p.interm == 0 {
+				switch mode {
+				case 4:
+					p.IRM = enabled
+				case 8:
+					p.ExplicitBidi = !enabled
+				}
 			}
 			continue
 		}
 		switch mode {
+		case 25:
+			p.CursorHidden = !enabled
 		case 47, 1047, 1049:
 			if !enabled {
-				p.Grid.ExitAltScreen()
+				if p.Grid.AltActive {
+					p.Grid.ExitAltScreen()
+					p.CursorHidden = p.savedCursorHidden
+				}
 				continue
 			}
-			if !p.Grid.AltActive && p.beforeAlt != nil {
-				p.beforeAlt(p.altSequence())
+			if !p.Grid.AltActive {
+				p.savedCursorHidden = p.CursorHidden
+				if p.beforeAlt != nil {
+					p.beforeAlt(p.altSequence())
+				}
 			}
 			p.Grid.EnterAltScreen()
 		case 2026:
@@ -554,6 +589,8 @@ func (p *Parser) dispatchCSI(final byte) {
 		p.Grid.EraseInDisplay(p0)
 	case 'K': // EL
 		p.Grid.EraseInLine(p0)
+	case 'X': // ECH (Erase Characters)
+		p.Grid.EraseChars(n)
 	case 'L': // IL (Insert Lines)
 		p.Grid.InsertLines(n)
 	case 'M': // DL (Delete Lines)
@@ -628,38 +665,92 @@ func (p *Parser) dispatchSGR() {
 	st := p.curStyle.Value()
 	if p.paramCount == 0 {
 		p.curStyle = unique.Make(grid.Style{})
+		p.Grid.SetEraseBG(0)
 		return
 	}
 	for i := 0; i < p.paramCount; i++ {
-		code := p.params[i]
-		switch {
-		case code == 0:
-			st = grid.Style{}
-		case code >= 1 && code <= 9:
-			st.Attrs |= 1 << uint(code-1)
-		case code == 22:
-			st.Attrs &^= (1 << 0) | (1 << 1)
-		case code >= 23 && code <= 29:
-			st.Attrs &^= 1 << uint(code-21)
-		case code >= 30 && code <= 37:
-			st.FG = 0x01000000 | uint32((code-30)&0xff)
-		case code == 38:
-			st.FG, i = p.extendedColor(i, st.FG)
-		case code == 39:
-			st.FG = 0
-		case code >= 40 && code <= 47:
-			st.BG = 0x01000000 | uint32((code-40)&0xff)
-		case code == 48:
-			st.BG, i = p.extendedColor(i, st.BG)
-		case code == 49:
-			st.BG = 0
-		case code >= 90 && code <= 97:
-			st.FG = 0x01000000 | uint32((code-90+8)&0xff)
-		case code >= 100 && code <= 107:
-			st.BG = 0x01000000 | uint32((code-100+8)&0xff)
+		if end := p.subParamEnd(i); end > i {
+			p.applyColonSGR(&st, i, end)
+			i = end
+			continue
 		}
+		i = p.applySingleSGR(&st, i)
 	}
 	p.curStyle = unique.Make(st)
+	p.Grid.SetEraseBG(st.BG)
+}
+
+func (p *Parser) subParamEnd(i int) int {
+	end := i
+	for end+1 < p.paramCount && (p.subMask&(1<<uint(end+1))) != 0 {
+		end++
+	}
+	return end
+}
+
+func (p *Parser) applyColonSGR(st *grid.Style, i, end int) {
+	switch p.params[i] {
+	case 4:
+		if p.params[i+1] == 0 {
+			st.Attrs &^= 1 << 3
+		} else {
+			st.Attrs |= 1 << 3
+		}
+	case 38:
+		st.FG = p.colonExtendedColor(i, end, st.FG)
+	case 48:
+		st.BG = p.colonExtendedColor(i, end, st.BG)
+	}
+}
+
+func (p *Parser) applySingleSGR(st *grid.Style, i int) int {
+	code := p.params[i]
+	switch {
+	case code == 0:
+		*st = grid.Style{}
+	case code >= 1 && code <= 9:
+		st.Attrs |= 1 << uint(code-1)
+	case code == 22:
+		st.Attrs &^= (1 << 0) | (1 << 1)
+	case code >= 23 && code <= 29:
+		st.Attrs &^= 1 << uint(code-21)
+	case code >= 30 && code <= 37:
+		st.FG = 0x01000000 | uint32((code-30)&0xff)
+	case code == 38:
+		st.FG, i = p.extendedColor(i, st.FG)
+	case code == 39:
+		st.FG = 0
+	case code >= 40 && code <= 47:
+		st.BG = 0x01000000 | uint32((code-40)&0xff)
+	case code == 48:
+		st.BG, i = p.extendedColor(i, st.BG)
+	case code == 49:
+		st.BG = 0
+	case code >= 90 && code <= 97:
+		st.FG = 0x01000000 | uint32((code-90+8)&0xff)
+	case code >= 100 && code <= 107:
+		st.BG = 0x01000000 | uint32((code-100+8)&0xff)
+	}
+	return i
+}
+
+func (p *Parser) colonExtendedColor(i, end int, current uint32) uint32 {
+	if i+2 <= end && p.params[i+1] == 5 {
+		return 0x02000000 | uint32(p.params[i+2]&0xff)
+	}
+	if p.params[i+1] == 2 {
+		if i+5 <= end { // ITU T.416: 38:2:<colorspace>:r:g:b
+			return rgbColor(p.params[i+3], p.params[i+4], p.params[i+5])
+		}
+		if i+4 <= end { // Legacy 4-part colon form: 38:2:r:g:b
+			return rgbColor(p.params[i+2], p.params[i+3], p.params[i+4])
+		}
+	}
+	return current
+}
+
+func rgbColor(r, g, b int) uint32 {
+	return 0x03000000 | (uint32(r&0xff) << 16) | (uint32(g&0xff) << 8) | uint32(b&0xff)
 }
 
 func decBoxRune(r rune) rune {

@@ -107,9 +107,11 @@ func joinsHangul(prev, next rune) bool {
 		((isHangulLVT(prev) || isHangulT(prev)) && isHangulT(next))
 }
 
+const maxClusterExtends = 32
+
 func extendCluster(s string, i, w int, r rune) Cluster {
 	inEmoji := isExtendedPictographic(r)
-	for i < len(s) {
+	for ext := 0; i < len(s) && ext < maxClusterExtends; ext++ {
 		next, nsz := utf8.DecodeRuneInString(s[i:])
 		if next == 0x200D {
 			i += nsz
@@ -125,7 +127,14 @@ func extendCluster(s string, i, w int, r rune) Cluster {
 			// Non-emoji ZWJ (e.g. Arabic): ZWJ attaches, break after ZWJ
 			break
 		}
-		if isExtending(next) || isSkinTone(next) {
+		if isSkinTone(next) {
+			i += nsz
+			if inEmoji {
+				w = 2
+			}
+			continue
+		}
+		if isExtending(next) {
 			i += nsz
 			continue
 		}

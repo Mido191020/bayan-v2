@@ -61,9 +61,10 @@ func New() *DefaultEngine {
 	return e
 }
 
-// Run supervises a PTY session, honoring BAYAN_ACTIVE=1 and TERM=dumb bypasses.
+// Run supervises a PTY session, honoring BAYAN_ACTIVE=1, TERM=dumb, and non-TTY stdout bypasses.
 func (e *DefaultEngine) Run(ctx context.Context, cfg RunConfig) (int, error) {
-	if os.Getenv("BAYAN_ACTIVE") == "1" || os.Getenv("TERM") == "dumb" {
+	stdoutIsProcess := cfg.Stdout == nil || cfg.Stdout == os.Stdout
+	if os.Getenv("BAYAN_ACTIVE") == "1" || os.Getenv("TERM") == "dumb" || (cfg.Session == nil && stdoutIsProcess && !terminalOutput()) {
 		return runBypass(ctx, cfg)
 	}
 	if cfg.Cols < 0 || cfg.Cols > math.MaxUint16 || cfg.Rows < 0 || cfg.Rows > math.MaxUint16 {
@@ -190,12 +191,22 @@ func readSession(ctx context.Context, sess pty.Session, chunks chan<- []byte) er
 }
 
 func drainOutput(sess pty.Session, outputDone <-chan error, closeSession func()) error {
+	t1 := time.NewTimer(250 * time.Millisecond)
+	defer t1.Stop()
 	select {
 	case err := <-outputDone:
 		return err
-	case <-time.After(250 * time.Millisecond):
+	case <-t1.C:
 		if d, ok := sess.(interface{ BeginDrain() }); ok {
 			d.BeginDrain()
+			t2 := time.NewTimer(250 * time.Millisecond)
+			defer t2.Stop()
+			select {
+			case err := <-outputDone:
+				return err
+			case <-t2.C:
+				closeSession()
+			}
 		} else {
 			closeSession()
 		}
@@ -225,6 +236,9 @@ func renderOutput(ctx context.Context, cfg RunConfig, parser *vt.Parser, rnd *re
 			if !ok {
 				rnd.EndSyncUpdate()
 				out.flush()
+				if parser.CursorHidden {
+					out.write([]byte("\x1b[?25h"))
+				}
 				return out.err
 			}
 			out.consume(chunk)

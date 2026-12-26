@@ -112,6 +112,9 @@ func PreIsolate(line string) string {
 
 // PreIsolateLimit reserves space for explicit isolates before adding LTR spans.
 func PreIsolateLimit(line string, remaining int) string {
+	if strings.IndexByte(line, 0x1b) >= 0 {
+		return line
+	}
 	return wrapTokens(line, min(remaining, maxIsolatesPerLine)-explicitIsolates(line))
 }
 
@@ -180,7 +183,7 @@ func tokenLength(line string, i int) int {
 	}
 	url := strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://")
 	if !url {
-		if i > 0 && !strings.ContainsRune(" \t(", rune(line[i-1])) {
+		if i > 0 && !strings.ContainsRune(" \t([", rune(line[i-1])) {
 			return 0
 		}
 		if isISODate(s) {

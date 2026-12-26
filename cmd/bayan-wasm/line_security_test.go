@@ -114,7 +114,7 @@ func FuzzRenderLine(f *testing.F) {
 			flags &^= 1
 		}
 		out := renderLine(line, cols%256, flags)
-		if flags&passthrough != 0 {
+		if flags&passthrough != 0 && flags&sanitize == 0 {
 			if out != line {
 				t.Fatalf("passthrough modified input")
 			}

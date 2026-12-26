@@ -77,6 +77,8 @@ func cutEscape(line string, flags uint32) (text, seq, rest string) {
 				tail = tail[csiLength(tail):]
 			case 0x9d:
 				tail = tail[oscLength(tail):]
+			case 0x90, 0x98, 0x9e, 0x9f:
+				tail = tail[stringControlLength(tail, r == 0x90):]
 			}
 			return line[:i], "", tail
 		}
@@ -209,7 +211,7 @@ func safeHyperlink(body string) bool {
 	return ok && security.ValidateOSC8ID(id)
 }
 
-// Length after ESC, including the CSI final byte or OSC terminator.
+// Length after ESC, including the CSI final byte or OSC/string terminator.
 func escapeLength(s string) int {
 	if len(s) == 0 {
 		return 0
@@ -219,12 +221,53 @@ func escapeLength(s string) int {
 		return 1 + csiLength(s[1:])
 	case ']':
 		return 1 + oscLength(s[1:])
+	case 'P', '_', '^', 'X':
+		return 1 + stringControlLength(s[1:], s[0] == 'P')
 	default:
 		if s[0] >= 0x30 && s[0] <= 0x7e {
 			return 1
 		}
 		return 0
 	}
+}
+
+// stringControlLength returns the byte length of a DCS/APC/PM/SOS payload up
+// to and including its terminator (7-bit ST, non-UTF8 C1 ST 0x9C, CAN, or SUB).
+// Per ECMA-48, BEL (0x07) does not terminate these string controls.
+func stringControlLength(s string, isDCS bool) int {
+	isTmux := isDCS && strings.HasPrefix(s, "tmux;")
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			next, done := stringASCIIStep(s, i, b, isTmux)
+			if done {
+				return next
+			}
+			i = next
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == 0x9c || (r == utf8.RuneError && size == 1 && b == 0x9c) {
+			return i + size
+		}
+		i += size
+	}
+	return len(s)
+}
+
+func stringASCIIStep(s string, i int, b byte, isTmux bool) (int, bool) {
+	switch b {
+	case 0x18, 0x1a: // CAN / SUB abort
+		return i + 1, true
+	case 0x1b:
+		if isTmux && i+1 < len(s) && s[i+1] == 0x1b {
+			return i + 2, false
+		}
+		if i+1 < len(s) && s[i+1] == '\\' {
+			return i + 2, true
+		}
+	}
+	return i + 1, false
 }
 
 func csiLength(s string) int {
