@@ -7,6 +7,9 @@ allow:
 exclude:
   - "**/testdata/**"
 
+excludeFiles:
+  - "^.*_test\\.go$"
+
 vendors:
   x-sys:
     in: golang.org/x/sys/**

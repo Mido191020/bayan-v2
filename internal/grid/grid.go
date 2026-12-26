@@ -139,6 +139,21 @@ func (g *Grid) PutRune(r rune, w uint8, st unique.Handle[Style], lk unique.Handl
 	if g.CursorY >= g.Rows {
 		g.CursorY = g.Rows - 1
 	}
+	if w == 2 {
+		if g.Cols == 1 {
+			w = 1
+		} else if g.CursorX == g.Cols-1 {
+			idx := g.CursorY*g.Cols + g.CursorX
+			if g.Cells[idx].Rune == 0 && g.Cells[idx].Width == 0 && g.CursorX > 0 && g.Cells[idx-1].Width == 2 {
+				delete(g.marks[g.CursorY], g.CursorX-1)
+				g.Cells[idx-1] = Cell{}
+			}
+			delete(g.marks[g.CursorY], g.CursorX)
+			g.Cells[idx] = Cell{}
+			g.MarkDirty(g.CursorY)
+			g.softWrap()
+		}
+	}
 	idx := g.CursorY*g.Cols + g.CursorX
 	marks := g.marks[g.CursorY]
 	delete(marks, g.CursorX)
@@ -430,6 +445,10 @@ func (g *Grid) Resize(cols, rows int) {
 		copyCols := min(cols, g.Cols)
 		for r := 0; r < min(rows, g.Rows); r++ {
 			copy(newCells[r*cols:r*cols+copyCols], cells[r*g.Cols:r*g.Cols+copyCols])
+			if copyCols > 0 && newCells[r*cols+copyCols-1].Width == 2 {
+				newCells[r*cols+copyCols-1] = Cell{}
+				delete(newMarks[r], copyCols-1)
+			}
 			for x := range newMarks[r] {
 				if x >= cols {
 					delete(newMarks[r], x)
@@ -524,11 +543,19 @@ func (g *Grid) EraseInLine(mode int) {
 		if g.CursorX > 0 && g.CursorY+1 < g.Rows {
 			g.breakWrap(g.CursorY + 1)
 		}
+		if g.CursorX > 0 && g.CursorX < g.Cols && row[g.CursorX].Rune == 0 && row[g.CursorX].Width == 0 && row[g.CursorX-1].Width == 2 {
+			delete(g.marks[g.CursorY], g.CursorX-1)
+			row[g.CursorX-1] = Cell{}
+		}
 		for x := g.CursorX; x < g.Cols; x++ {
 			delete(g.marks[g.CursorY], x)
 			row[x] = Cell{}
 		}
 	case 1:
+		if g.CursorX >= 0 && g.CursorX+1 < g.Cols && row[g.CursorX].Width == 2 {
+			delete(g.marks[g.CursorY], g.CursorX+1)
+			row[g.CursorX+1] = Cell{}
+		}
 		for x := 0; x <= g.CursorX && x < g.Cols; x++ {
 			delete(g.marks[g.CursorY], x)
 			row[x] = Cell{}

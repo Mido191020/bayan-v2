@@ -188,11 +188,15 @@ func contextualForm(jt ucd.JoinType, prevJoins, nextJoins bool) Form {
 	return FormIsolated
 }
 
+func isTransparent(r rune) bool {
+	return ucd.LookupJoin(r) == ucd.JoinT || ucd.LookupBidi(r) == ucd.BidiNSM
+}
+
 // findLamAlef returns the ligature and Alef index, or the original index on a miss.
 func findLamAlef(logical []rune, i int) (rune, int) {
 	n := len(logical)
 	j := i + 1
-	for j < n && (ucd.LookupJoin(logical[j]) == ucd.JoinT || ucd.LookupBidi(logical[j]) == ucd.BidiNSM) {
+	for j < n && isTransparent(logical[j]) {
 		j++
 	}
 
@@ -235,10 +239,10 @@ func lamAlefLigature(alef rune, prevJoins bool) (rune, bool) {
 
 func joinsPrev(runes []rune, idx int) bool {
 	for i := idx - 1; i >= 0; i-- {
-		jt := ucd.LookupJoin(runes[i])
-		if jt == ucd.JoinT {
+		if isTransparent(runes[i]) {
 			continue
 		}
+		jt := ucd.LookupJoin(runes[i])
 		return jt == ucd.JoinD || jt == ucd.JoinC || jt == ucd.JoinL
 	}
 	return false
@@ -246,10 +250,10 @@ func joinsPrev(runes []rune, idx int) bool {
 
 func joinsNext(runes []rune, idx int) bool {
 	for i := idx + 1; i < len(runes); i++ {
-		jt := ucd.LookupJoin(runes[i])
-		if jt == ucd.JoinT {
+		if isTransparent(runes[i]) {
 			continue
 		}
+		jt := ucd.LookupJoin(runes[i])
 		return jt == ucd.JoinD || jt == ucd.JoinC || jt == ucd.JoinR
 	}
 	return false
@@ -305,7 +309,7 @@ func UnshapePresentationForms(in []rune, out []rune) []rune {
 	for i := 0; i < len(in); i++ {
 		if alef := ligatureAlef(in[i]); alef != 0 {
 			out = append(out, 'ل')
-			for i+1 < len(in) && (ucd.LookupJoin(in[i+1]) == ucd.JoinT || ucd.LookupBidi(in[i+1]) == ucd.BidiNSM) {
+			for i+1 < len(in) && isTransparent(in[i+1]) {
 				i++
 				out = append(out, in[i])
 			}
@@ -321,7 +325,7 @@ func UnshapePresentationForms(in []rune, out []rune) []rune {
 func NormalizeForSearch(in []rune, out []rune) []rune {
 	out = out[:0]
 	for _, r := range in {
-		if ucd.LookupJoin(r) == ucd.JoinT {
+		if isTransparent(r) {
 			continue
 		}
 		switch r {

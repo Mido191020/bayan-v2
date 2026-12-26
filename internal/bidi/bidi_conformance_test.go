@@ -214,4 +214,35 @@ func TestScratchOrder(t *testing.T) {
 			}
 		}
 	}
+
+	// Non-ASCII mixed BiDi round-trip (including non-involution permutations like "ab سلام").
+	for _, tc := range []struct {
+		text string
+		dir  ParagraphDir
+	}{
+		{"ab سلام", DirRTL},
+		{"Hello سلام 123", DirAuto},
+		{"אב xy גד", DirRTL},
+		{"سلام world", DirAuto},
+	} {
+		r := []rune(tc.text)
+		vis, _ := ReorderLogicalToVisual(r, tc.dir, &s)
+		visCopy := slices.Clone(vis)
+		v2l := VisualToLogical(r, tc.dir, &s)
+		if len(v2l) != len(r) {
+			t.Fatalf("%q: VisualToLogical len=%d want %d", tc.text, len(v2l), len(r))
+		}
+		l2v := make([]int, len(r))
+		for vIdx, lIdx := range v2l {
+			l2v[lIdx] = vIdx
+			if r[lIdx] != visCopy[vIdx] {
+				t.Fatalf("%q (dir=%d): v2l[%d]=%d -> %U, want visual %U (v2l=%v)", tc.text, tc.dir, vIdx, lIdx, r[lIdx], visCopy[vIdx], v2l)
+			}
+		}
+		for lIdx := range r {
+			if v2l[l2v[lIdx]] != lIdx {
+				t.Fatalf("%q: VisualToLogical(LogicalToVisual(%d)) = %d, want %d", tc.text, lIdx, v2l[l2v[lIdx]], lIdx)
+			}
+		}
+	}
 }
