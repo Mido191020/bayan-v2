@@ -6,6 +6,12 @@
 
 ![Bayan v2 WASM output before and after Arabic shaping and reordering](./docs/assets/before-after.svg)
 
+### Live Demo Video
+
+[![Watch Bayan in Action on YouTube](https://img.youtube.com/vi/YzhYHqYjnKw/maxresdefault.jpg)](https://www.youtube.com/watch?v=YzhYHqYjnKw)
+
+*(Click thumbnail to watch Bayan live on YouTube)*
+
 Fixes reversed, disconnected, and garbled Arabic, Persian, Urdu, Kurdish, Pashto, Sindhi, Uyghur, and Jawi text in **Windows Terminal, PowerShell, VS Code, macOS Terminal, Linux shells, and streaming AI coding CLIs** — in a single static binary (`CGO_ENABLED=0`, zero external C/runtime dependencies; `golang.org/x/sys` only for OS syscalls), no WSL2, and no terminal patches.
 
 ---
