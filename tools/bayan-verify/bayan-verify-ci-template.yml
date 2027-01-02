@@ -1,0 +1,49 @@
+# Copy-paste CI workflow template for Saudi ZATCA / Arabic PDF Invoice Regression Gate.
+# Runs 100% offline inside your GitHub runner — zero invoice data leaves your infrastructure.
+#
+# Usage: copy to .github/workflows/bayan-verify.yml and adjust invoice/manifest paths.
+name: Bayan Verify — Arabic & ZATCA Invoice PDF Gate
+
+on:
+  pull_request:
+    paths:
+      - 'invoices/**'
+      - 'templates/**'
+      - 'pdf/**'
+  workflow_dispatch:
+
+jobs:
+  verify-arabic-invoices:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install offline PDF extractors (PyMuPDF + pdfplumber)
+        run: pip install --no-cache-dir pymupdf pdfplumber
+
+      - name: Generate staging sample invoices (replace with your build command)
+        run: |
+          echo "Run your ERP/Go/Node invoice generator into ./tmp-invoices/"
+          mkdir -p ./tmp-invoices
+
+      - name: Run Bayan Verify (2-extractor + ZATCA XML/QR + BiDi spoof gate)
+        run: |
+          python tools/bayan-verify/bayan_verify.py \
+            --dir ./tmp-invoices \
+            --manifest ./invoices/manifest.json \
+            --zatca \
+            --json ./bayan-verify-report.json \
+            --html ./bayan-verify-report.html
+
+      - name: Upload bilingual HTML audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bayan-verify-audit-report
+          path: |
+            bayan-verify-report.json
+            bayan-verify-report.html

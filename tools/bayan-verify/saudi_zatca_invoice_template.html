@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <title>فاتورة ضريبية مبسطة — Saudi ZATCA RTL-Safe Invoice Template</title>
+  <style>
+    @page { size: A4; margin: 18mm; }
+    body { font-family: Tahoma, Arial, sans-serif; color: #111827; font-size: 13px; line-height: 1.7; }
+    .hdr { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 16px; }
+    .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+    .ltr { unicode-bidi: isolate; direction: ltr; display: inline-block; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { border: 1px solid #cbd5e1; padding: 8px; text-align: right; }
+    th { background: #f1f5f9; }
+    .num { direction: ltr; unicode-bidi: isolate; text-align: left; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <div class="hdr">
+    <div>
+      <h2 style="margin:0 0 6px;font-size:16px">فاتورة ضريبية مبسطة — <bdi dir="ltr">Simplified Tax Invoice</bdi></h2>
+      <div>شركة بيان للأنظمة — <bdi dir="ltr">Bayan Systems</bdi></div>
+    </div>
+    <div style="text-align:left;white-space:nowrap">
+      <div>الرقم الضريبي: <bdi dir="ltr" class="ltr">300000000000003</bdi></div>
+      <div>رقم الفاتورة: <bdi dir="ltr" class="ltr">INV-2026-0042</bdi></div>
+      <!-- CRITICAL: Always isolate ISO dates in <bdi dir="ltr"> so Chromium/wkhtmltopdf never flips 2026-12-27 -> 27-12-2026 -->
+      <div>تاريخ الإصدار: <bdi dir="ltr" class="ltr">2026-12-27</bdi></div>
+    </div>
+  </div>
+  <table>
+    <thead>
+      <tr><th>البند / Item</th><th>الرمز / SKU</th><th>المبلغ (SAR)</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>اشتراك فحص فواتير ZATCA الشهري — الباقة القياسية</td>
+        <td class="num"><bdi dir="ltr">SKU-AR-01</bdi></td>
+        <td class="num"><bdi dir="ltr">1,087.39</bdi></td>
+      </tr>
+      <tr>
+        <td>ضريبة القيمة المضافة (<bdi dir="ltr">15%</bdi>)</td>
+        <td class="num">—</td>
+        <td class="num"><bdi dir="ltr">163.11</bdi></td>
+      </tr>
+      <tr>
+        <th>الإجمالي شامل الضريبة / Total incl. VAT</th>
+        <th class="num">SAR</th>
+        <th class="num"><bdi dir="ltr">1,250.50</bdi></th>
+      </tr>
+    </tbody>
+  </table>
+</body>
+</html>

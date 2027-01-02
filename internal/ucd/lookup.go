@@ -107,6 +107,11 @@ func LookupJoin(r rune) JoinType {
 		return JoinU
 	}
 	if r >= 0x0600 && r <= 0x06FF {
+		// Unicode ArabicShaping Joining_Type=T (Transparent) for Arabic tashkeel,
+		// superscript alef, and Quranic combining marks.
+		if (r >= 0x0610 && r <= 0x061A) || (r >= 0x064B && r <= 0x065F) || r == 0x0670 || (r >= 0x06D6 && r <= 0x06DC) || (r >= 0x06DF && r <= 0x06E4) || (r >= 0x06E7 && r <= 0x06E8) || (r >= 0x06EA && r <= 0x06ED) {
+			return JoinT
+		}
 		return JoinType((arabicFastTable[r-0x0600] >> 5) & 0x07)
 	}
 	u := uint32(r)

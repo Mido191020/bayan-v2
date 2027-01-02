@@ -53,6 +53,8 @@ components:
     in: pkg/shaper
   pkg-docbidi:
     in: pkg/docbidi
+  cmd-bayan-diag:
+    in: cmd/bayan-diag
   cmd-bayan-wasm:
     in: cmd/bayan-wasm
 
@@ -137,6 +139,10 @@ deps:
       - security
       - shaper
       - width
+  cmd-bayan-diag:
+    mayDependOn:
+      - pkg-bidi
+      - pkg-docbidi
   cmd-bayan-wasm:
     mayDependOn:
       - bidi
