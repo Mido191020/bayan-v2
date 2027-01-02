@@ -393,6 +393,26 @@ func GetTerminalSize() (int, int) {
 	return pty.GetTerminalSize()
 }
 
+// SupportsExplicitBidiEnv reports whether the host terminal environment safely
+// supports direct ECMA-48 explicit BiDi mode toggles (CSI 8 l / CSI 1 SP k).
+// Inside terminal multiplexers (TMUX or GNU screen STY), inherited outer-terminal
+// env vars like VTE_VERSION or TERM_PROGRAM do not guarantee passthrough, so
+// explicit mode is disabled unless BAYAN_EXPLICIT_BIDI=1 is set.
+func SupportsExplicitBidiEnv(getenv func(string) string) bool {
+	if getenv("BAYAN_EXPLICIT_BIDI") == "1" {
+		return true
+	}
+	if getenv("TMUX") != "" || getenv("STY") != "" {
+		return false
+	}
+	program := strings.ToLower(getenv("TERM_PROGRAM"))
+	return getenv("VTE_VERSION") != "" ||
+		program == "mintty" ||
+		program == "swiftterm" ||
+		program == "tecolot" ||
+		getenv("TERM") == "mintty"
+}
+
 // EnableRawMode puts the host terminal into raw/VT mode and returns a restore function.
 // Explicit mode prevents the host from reordering already visual text.
 func EnableRawMode() func() {
@@ -400,8 +420,7 @@ func EnableRawMode() func() {
 	if os.Getenv("BAYAN_ACTIVE") == "1" || os.Getenv("TERM") == "dumb" || !terminalOutput() {
 		return restore
 	}
-	program := strings.ToLower(os.Getenv("TERM_PROGRAM"))
-	explicit := os.Getenv("VTE_VERSION") != "" || program == "mintty" || program == "swiftterm" || program == "tecolot" || os.Getenv("TERM") == "mintty"
+	explicit := SupportsExplicitBidiEnv(os.Getenv)
 	if explicit {
 		_, _ = os.Stdout.WriteString("\x1b[8l\x1b[1 k")
 	}

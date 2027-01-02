@@ -97,6 +97,16 @@ func TestWrapAndShapePreservesLogicalTopToBottomOrder(t *testing.T) {
 	}
 }
 
+func TestShapeLineTashkeelJoiningAndPDFAlignment(t *testing.T) {
+	got := docbidi.ShapeLine("بِسْمِ", bidi.DirRTL)
+	// Expected visual order for LTR PDF sinks:
+	//   [kasra U+0650, final Meem U+FEE2, sukun U+0652, medial Seen U+FEB4, kasra U+0650, initial Beh U+FE91]
+	want := string([]rune{0x0650, 0xFEE2, 0x0652, 0xFEB4, 0x0650, 0xFE91})
+	if got != want {
+		t.Fatalf("ShapeLine(بِسْمِ) = %x, want %x", []rune(got), []rune(want))
+	}
+}
+
 func TestSanitizesTrojanSourceRLOAndUnicodeTagsInBills(t *testing.T) {
 	hostile := "المجموع: \u202e1250.50\u202c SAR\U000E0041"
 	got := docbidi.ShapeLine(hostile, bidi.DirRTL)
@@ -174,6 +184,101 @@ func TestDog39BreakerEdgeCases(t *testing.T) {
 		got := docbidi.ShapeLine("المجموع ١٬٢٥٠٫٥٠ ر.س", bidi.DirRTL)
 		if !strings.Contains(got, "١٬٢٥٠٫٥٠") || strings.Contains(got, "٠٥٫٠٥٢٬١") {
 			t.Fatalf("Arabic-Indic amount reversed: %q", got)
+		}
+	})
+}
+
+func TestS16ParagraphBidiIndentAndClusterHardSplit(t *testing.T) {
+	t.Run("gemini-31087-wrapped-punctuation-uses-paragraph-bidi", func(t *testing.T) {
+		// Counterexample from Gemini CLI #31087:
+		// Per-line DirAuto resolves ',' at EOL as level 1 (RTL) -> ",foo ﺎﺒﺣﺮﻣ".
+		// Paragraph-level UAX #9 §3.4 keeps ',' at level 2 (LTR) -> "foo, ﺎﺒﺣﺮﻣ".
+		lines := docbidi.WrapAndShape("مرحبا foo, bar", 12, bidi.DirAuto)
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 wrapped lines, got %d: %q", len(lines), lines)
+		}
+		wantLine0 := "foo, " + docbidi.ShapeLine("مرحبا", bidi.DirRTL)
+		if lines[0] != wantLine0 {
+			t.Errorf("line 0 = %q, want %q (wrapped comma migrated to wrong visual side)", lines[0], wantLine0)
+		}
+		if lines[1] != "bar" {
+			t.Errorf("line 1 = %q, want %q", lines[1], "bar")
+		}
+	})
+
+	t.Run("paolo-perrone-ltr-sentence-quoting-rtl-preserves-ltr-order", func(t *testing.T) {
+		in := `Added the label "مرحبا" to header.tsx, then ran the tests.`
+		lines := docbidi.WrapAndShape(in, 32, bidi.DirAuto)
+		joined := strings.Join(lines, " ")
+		if !strings.HasPrefix(joined, `Added the label "`) {
+			t.Errorf("LTR prefix scrambled on wrapped LTR-with-RTL-quote: %q (lines=%q)", joined, lines)
+		}
+		if !strings.Contains(joined, "header.tsx") || !strings.HasSuffix(joined, "ran the tests.") {
+			t.Errorf("LTR clause order corrupted: %q (lines=%q)", joined, lines)
+		}
+	})
+
+	t.Run("preserves-intentional-leading-indentation", func(t *testing.T) {
+		// strings.Fields destroyed leading indentation.
+		lines := docbidi.WrapAndShape("  مرحبا", 20, bidi.DirLTR)
+		if len(lines) != 1 {
+			t.Fatalf("expected 1 line, got %q", lines)
+		}
+		if !strings.HasPrefix(lines[0], "  ") {
+			t.Errorf("leading 2-space indentation lost: got %q", lines[0])
+		}
+	})
+
+	t.Run("hard-split-never-orphans-tashkeel-or-splits-lam-alef", func(t *testing.T) {
+		// "بِسْمِ" shaped has 3 base letters + 3 combining marks (width 3).
+		// Splitting at maxCols=2 must keep every combining mark attached to its base,
+		// never leaving a line with only combining marks or losing marks.
+		lines := docbidi.WrapAndShape("بِسْمِ", 2, bidi.DirRTL)
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 lines for width-3 word at maxCols=2, got %d: %q", len(lines), lines)
+		}
+		// Line 0 should be "بِسْ" (2 base glyphs + 2 marks), line 1 "مِ" (1 base + 1 mark).
+		want0 := docbidi.ShapeLine("بِسْ", bidi.DirRTL)
+		want1 := docbidi.ShapeLine("مِ", bidi.DirRTL)
+		// Note: shaping across hardSplit preserves contextual form on the paragraph; check mark counts & base counts.
+		countMarks := func(s string) (bases, marks int) {
+			for _, r := range s {
+				if r >= 0x064B && r <= 0x065F {
+					marks++
+				} else {
+					bases++
+				}
+			}
+			return
+		}
+		b0, m0 := countMarks(lines[0])
+		b1, m1 := countMarks(lines[1])
+		if b0 != 2 || m0 != 2 || b1 != 1 || m1 != 1 {
+			t.Errorf("hardSplit broke combining clusters: line0=(bases=%d,marks=%d %q) line1=(bases=%d,marks=%d %q); ref=(%q, %q)", b0, m0, lines[0], b1, m1, lines[1], want0, want1)
+		}
+
+		// Lam-Alef pair ("لا") must stay ligated (U+FEFB) even when hard-split at width 1.
+		laLines := docbidi.WrapAndShape("لالا", 1, bidi.DirRTL)
+		if len(laLines) != 2 {
+			t.Fatalf("expected 2 ligated Lam-Alef lines for 'لالا' at maxCols=1, got %d: %q", len(laLines), laLines)
+		}
+		for i, l := range laLines {
+			if !strings.ContainsRune(l, '\ufefb') && !strings.ContainsRune(l, '\ufefc') {
+				t.Errorf("line %d split Lam-Alef ligature instead of keeping it atomic: %q (%x)", i, l, []rune(l))
+			}
+		}
+	})
+
+	t.Run("orphan_leading_combining_marks_and_bare_CR", func(t *testing.T) {
+		// Orphan leading combining marks must not be reversed or panic.
+		got := docbidi.ShapeLine("\u064E\u0650", bidi.DirLTR)
+		if got != "\u064E\u0650" {
+			t.Fatalf("orphan combining marks mutated: got %x want [064e 0650]", []rune(got))
+		}
+		// Bare \r must split lines identically to \r\n and \n.
+		crLines := docbidi.WrapAndShape("abc\rdef", 10, bidi.DirLTR)
+		if len(crLines) != 2 || crLines[0] != "abc" || crLines[1] != "def" {
+			t.Fatalf("bare CR line break failed: got %q", crLines)
 		}
 	})
 }
